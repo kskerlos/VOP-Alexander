@@ -122,7 +122,7 @@ if true; then
         systemd-run --quiet --on-active=120 --unit="solrex-link-verify-$(date +%s)" /bin/bash "$NEW/install.sh" --verify "$OLD" "$WAS_CONNECTED"
         echo "it is checked in 2 minutes; if it does not run (or lost the broker connection it had), the release before comes back"
     fi
-    grep -Eq "^[a-z0-9_]+ *= *[0-9a-fA-F]{32,}" "$CONF" || echo "no key in [keys] yet: remote SSH and remote restart stay refused until you add one"
+    python3 "$NEW/tools/configure.py" --config "$CONF" --has-key || echo "no key in [keys] yet: remote SSH and remote restart stay refused until you add one"
 fi
 echo "installed SOLREX Link release $STAMP"
 echo "after a change of [watch:...] units in $CONF run this install again (it rewrites the restart rights)"

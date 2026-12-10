@@ -69,6 +69,7 @@ def main():
     ap.add_argument("--easy-password", action="store_true")
     ap.add_argument("--new-password", action="store_true")
     ap.add_argument("--easy-key", action="store_true")
+    ap.add_argument("--has-key", action="store_true", help="exit 0 when [keys] holds a key (either form)")
     ap.add_argument("--set", nargs=3, metavar=("SECTION", "KEY", "VALUE"))
     ap.add_argument("--watches", action="store_true")
     ap.add_argument("--key", default="")
@@ -81,6 +82,10 @@ def main():
         ap.error("--config is needed")
     with open(args.config) as handle:
         lines = handle.read().split("\n")
+    if args.has_key:
+        found = [s for s in sections(lines) if s[0] == "keys"]
+        keys = [l for l in lines[found[0][1] + 1:found[0][2]] if re.match(r"^[A-Za-z0-9_.\-]+\s*=\s*[A-Za-z0-9\-]{24,}", l)] if found else []
+        sys.exit(0 if keys else 1)
     changed = False
     if args.watches:
         for name in [s[0] for s in sections(lines) if s[0].startswith("watch:")]:
