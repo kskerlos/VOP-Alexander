@@ -15,4 +15,13 @@ More parts (the server's collector, the VOP app) are added when they are ready f
 - No data of other vessels.
 - A release is a tag. What runs on board must match a tag.
 
-Start with `ServerLink/README.md`.
+## Install on the vessel server
+
+Download this repository (Code → Download ZIP), unpack it, open a terminal in the folder and run:
+
+```
+sudo bash setup.sh
+```
+
+That is the only command. It installs or updates SOLREX Link, starts it, and shows the dashboard
+address and password. Details: `ServerLink/README.md`.

@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Small edits of link.ini that setup.sh does for you, so nothing has to be typed on the server.
+Changes single lines only; comments and everything else in the file stay as they are.
+
+    configure.py --config FILE --watches        switch each [watch:...] on or off: on when its systemd unit is installed
+    configure.py --config FILE --key NAME       make a key for NAME in [keys] if [keys] has no key yet; prints the key
+"""
+import argparse
+import re
+import secrets
+import subprocess
+import sys
+
+
+def sections(lines):
+    """[(name, first line index, index after the last line)]"""
+    found, current = [], None
+    for i, line in enumerate(lines):
+        m = re.match(r"^\[(.+)\]\s*$", line.strip())
+        if m:
+            if current:
+                found.append((current[0], current[1], i))
+            current = (m.group(1), i)
+    if current:
+        found.append((current[0], current[1], len(lines)))
+    return found
+
+
+def value(lines, start, end, key):
+    for line in lines[start + 1:end]:
+        m = re.match(r"^%s\s*=\s*([^#;]*)" % re.escape(key), line)
+        if m:
+            return m.group(1).strip()
+    return None
+
+
+def set_value(lines, start, end, key, new):
+    for i in range(start + 1, end):
+        if re.match(r"^%s\s*=" % re.escape(key), lines[i]):
+            lines[i] = "%s = %s" % (key, new)
+            return
+    last = end
+    while last > start + 1 and (not lines[last - 1].strip() or lines[last - 1].lstrip().startswith("#")):
+        last -= 1                                   # after the section's last real line
+    lines.insert(last, "%s = %s" % (key, new))
+
+
+def installed(unit, check):
+    try:
+        return subprocess.run(check.split() + [unit], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", required=True)
+    ap.add_argument("--watches", action="store_true")
+    ap.add_argument("--key", default="")
+    ap.add_argument("--unit-check", default="systemctl cat", help="command that succeeds when a unit is installed")
+    args = ap.parse_args()
+    with open(args.config) as handle:
+        lines = handle.read().split("\n")
+    changed = False
+    if args.watches:
+        for name in [s[0] for s in sections(lines) if s[0].startswith("watch:")]:
+            _, start, end = [s for s in sections(lines) if s[0] == name][0]      # indexes move when a line is added
+            unit = value(lines, start, end, "unit")
+            if not unit:
+                continue
+            want = "yes" if installed(unit, args.unit_check) else "no"
+            if (value(lines, start, end, "enabled") or "yes") != want:
+                set_value(lines, start, end, "enabled", want)
+                changed = True
+            sys.stderr.write("  watch %-12s %-28s %s\n" % (name[6:], unit, "on" if want == "yes" else "OFF - the service is not installed on this server"))
+    if args.key:
+        found = [s for s in sections(lines) if s[0] == "keys"]
+        if not found:
+            lines += ["", "[keys]"]
+            found = [("keys", len(lines) - 1, len(lines))]
+        _, start, end = found[0]
+        have = [l for l in lines[start + 1:end] if re.match(r"^[A-Za-z0-9_.\-]+\s*=\s*[0-9a-fA-F]{32,}", l)]
+        if not have:
+            key = secrets.token_hex(32)
+            lines.insert(start + 1, "%s = %s" % (args.key.lower(), key))
+            changed = True
+            print(key)
+    if changed:
+        with open(args.config, "w") as handle:
+            handle.write("\n".join(lines))
+
+
+if __name__ == "__main__":
+    main()

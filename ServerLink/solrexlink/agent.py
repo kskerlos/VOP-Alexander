@@ -122,7 +122,8 @@ class Agent:
             self.commands.update({k: v for k, v in cfg.items("commands") if k in COMMANDS})
         self.health = Health(config.csv(s.get("disks", "/")) or ["/"])
         self.watches = {name.split(":", 1)[1].strip(): Watch(name.split(":", 1)[1].strip(), cfg[name], self.commands)
-                        for name in cfg.sections() if name.startswith("watch:")}
+                        for name in cfg.sections()
+                        if name.startswith("watch:") and cfg.getboolean(name, "enabled", fallback=True)}
         self.events = []
         self.sessions, self.nonces = {}, {}
         self.lock = threading.Lock()

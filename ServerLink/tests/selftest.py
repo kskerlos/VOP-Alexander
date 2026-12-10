@@ -103,6 +103,7 @@ cfg.read_dict({
     "watch:collector": {"unit": "collector.service", "topic": "testship/collector/status", "topic_max_age": "2",
                         "tcp": "127.0.0.1:%d" % port_service.getsockname()[1], "grace": "1", "settle": "1", "max_restarts": "3", "group": "vop"},
     "watch:stubborn": {"unit": "stubborn.service", "grace": "0.5", "settle": "0.5", "max_restarts": "2", "group": "vop"},
+    "watch:off": {"unit": "never.service", "enabled": "no"},
     "watch:manual": {"unit": "manual.service", "auto_restart": "no", "remote_restart": "no", "grace": "0.5", "settle": "0.5"},
 })
 feeding = threading.Event()
@@ -143,6 +144,7 @@ h = st().get("health", {})
 check("server health: uptime, load, memory, disk", all(k in h for k in ("uptime_s", "load", "memory_used_percent")) and "/" in h.get("disks", {}), str(h))
 check("cpu use appears from the second reading", wait(lambda: "cpu_percent" in st().get("health", {}), 5))
 check("watched services are all ok", wait(lambda: all(svc(n).get("state") == "ok" for n in ("collector", "stubborn", "manual")), 6), str(st().get("services")))
+check("a watch with enabled = no is not loaded", "off" not in st().get("services", {}))
 check("alive file is written while connected (used by the updater)", wait(lambda: os.path.exists(alive)))
 
 # ------------------------------------------------------------------ 2. watchdogs

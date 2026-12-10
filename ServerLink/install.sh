@@ -100,6 +100,8 @@ if visudo -cf "$SUDOERS" >/dev/null; then install -m 440 -o root -g root "$SUDOE
 rm -f "$SUDOERS"
 
 [ -L "$BASE/current" ] && [ ! -e "$BASE/current" ] && rm -f "$BASE/current"      # a broken link: remove it first
+# a check still waiting from an install before this one must not judge this one
+systemctl stop 'solrex-link-verify-*.timer' 'solrex-link-verify-*.service' 2>/dev/null || true
 ln -sfn "$NEW" "$BASE/current"
 cp "$NEW/systemd/solrex-link.service" /etc/systemd/system/
 printf '#!/bin/sh\ncd /opt/solrex-link/current && exec /usr/bin/python3 -m solrexlink.grant "$@" --config %s\n' "$CONF" > /usr/local/bin/solrex-link-grant

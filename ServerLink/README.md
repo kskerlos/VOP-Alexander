@@ -1,6 +1,6 @@
 # SOLREX Link – ALEXANDER
 
-Version 0.3.1 · 10 December 2026
+Version 0.3.2 · 10 December 2026
 
 A small, independent app on the vessel server. It is the line to the server and the thing
 that keeps the server alive. It shares no code, no folder, no user and no update with the
@@ -100,6 +100,12 @@ the broker uses another port). Anything else is done by hand over `ssh alexander
 
 ## Install on the server
 
+The short way: `sudo bash setup.sh` in the repository's top folder. It runs `install.sh`, switches off
+the watchdogs of services that are not installed, makes your remote key if there is none (saved
+in `~/solrex-link-key-<name>.txt`), starts the Link and shows the dashboard address and password.
+
+By hand:
+
 ```
 sudo ./install.sh                          # starts the Link and shows the dashboard password
 #   -> open the dashboard, tab MQTT settings: user and password for solrex1.mqtt.net, Test, Save
@@ -128,7 +134,7 @@ before back by itself.
 ## Test without a ship
 
 ```
-python3 tests/selftest.py      # 51 checks: monitor, watchdogs, remote actions, SSH transport, trace, dashboard
+python3 tests/selftest.py      # 52 checks: monitor, watchdogs, remote actions, SSH transport, trace, dashboard
 ```
 
 ## Limits of this version
