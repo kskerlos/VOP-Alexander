@@ -1,6 +1,6 @@
 # SOLREX Link – ALEXANDER
 
-Version 0.3.5 · 10 December 2026
+Version 0.4.0 · 10 December 2026
 
 A small, independent app on the vessel server. It is the line to the server and the thing
 that keeps the server alive. It shares no code, no folder, no user and no update with the
@@ -85,6 +85,24 @@ solrex-link-grant status
 Remote broker: `solrex1.mqtt.net` (port 8883 with TLS in the configuration – change it there if
 the broker uses another port). Anything else is done by hand over `ssh alexander`.
 
+## Time: the session clock
+
+A vessel has no fixed time. The server's date and time can be hours off and can jump, and the
+Link does not set it. So nothing in the Link is decided by the date and time of any machine:
+
+- **Requests carry a ticket, not a time stamp.** The client asks the vessel for a ticket (a random
+  number), signs the request together with it, and the vessel accepts each ticket once and for
+  60 seconds on its own stopwatch.
+- **The stopwatch** is the time since the server started. It only runs forward and ignores every
+  change of date and time. Tickets, session lengths, the grant, the watchdogs and the check after
+  an update all run on it.
+- **The grant** is "2 hours on the stopwatch". A restart of the server closes it.
+- **Logs are in UTC (GMT+0)**, as the server's clock had it. Because that clock may be wrong, every
+  trace line also has a running number `n` (true order) and `up` (stopwatch seconds since the Link
+  started), and lines made by a remote request record the UTC time of the computer that asked and
+  the difference between the two clocks. With that, any line can be placed in real time later.
+- The dashboard shows UTC and a "Vessel clock" card with the difference to your browser's clock.
+
 ## Who may do what
 
 1. **Key per person.** Every request is signed (HMAC-SHA256) with a key from `[keys]`.
@@ -138,7 +156,7 @@ before back by itself.
 ## Test without a ship
 
 ```
-python3 tests/selftest.py      # 55 checks: monitor, watchdogs, remote actions, SSH transport, trace, dashboard
+python3 tests/selftest.py      # 65 checks: monitor, watchdogs, remote actions, SSH transport, trace, dashboard
 ```
 
 ## Limits of this version

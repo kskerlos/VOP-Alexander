@@ -1,5 +1,11 @@
 """The trace: one time line of everything that happens around the Link, for commissioning and after.
 
+Every line carries three things about time: `n`, a running number that never repeats (the order
+of events is always certain); `up`, the seconds on the Link's stopwatch since it started (exact
+durations); and `time`, the date and time the server believed in, in UTC. The server's clock may
+be wrong, so lines made by a remote request also carry the UTC time of the computer that asked
+(`client_utc`) and the difference between the two clocks.
+
 Who connected and disconnected (remote broker, on-board broker, every client of the on-board
 broker, SSH sessions), every request with its result, watchdog actions, grant opened and closed,
 settings changed, and notes written by hand. One JSON object per line in the trace file; the
@@ -16,6 +22,8 @@ import re
 import threading
 import time
 
+from . import clock
+
 log = logging.getLogger("link.trace")
 KEEP = 3000
 MAX_FILE = 5 * 1024 * 1024
@@ -27,6 +35,7 @@ class Trace:
         self.entries = []
         self.seq = 0
         self.lock = threading.Lock()
+        self.started = clock.stopwatch()
         if path and os.path.exists(path):        # show the history again after a restart
             try:
                 with open(path) as handle:
@@ -45,10 +54,11 @@ class Trace:
         extra = {k: v for k, v in extra.items() if v not in (None, "")}
         if not detail:
             detail = ", ".join("%s: %s" % (k.replace("_", " "), v) for k, v in extra.items())
-        entry = dict(ts=round(time.time(), 3), time=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        entry = dict(ts=round(time.time(), 3), time=clock.utc(), up=round(clock.stopwatch() - self.started, 1),
                      kind=kind, event=event, who=who or "", detail=detail, **extra)
         with self.lock:
             self.seq += 1
+            entry["n"] = self.seq
             self.entries.append(dict(entry, seq=self.seq))
             del self.entries[:-KEEP]
             if self.path:
@@ -69,9 +79,10 @@ class Trace:
     def csv(self):
         out = io.StringIO()
         writer = csv.writer(out)
-        writer.writerow(["time (UTC)", "kind", "event", "who", "detail"])
+        writer.writerow(["n", "time (UTC, vessel clock)", "stopwatch s", "kind", "event", "who", "detail", "client time (UTC)", "vessel clock minus client"])
         for e in self.since(0):
-            writer.writerow([e.get("time", ""), e.get("kind", ""), e.get("event", ""), e.get("who", ""), e.get("detail", "")])
+            writer.writerow([e.get("n", e.get("seq", "")), e.get("time", ""), e.get("up", ""), e.get("kind", ""), e.get("event", ""),
+                             e.get("who", ""), e.get("detail", ""), e.get("client_utc", ""), e.get("clock_difference", "")])
         return out.getvalue()
 
 

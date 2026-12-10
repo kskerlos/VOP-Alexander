@@ -19,7 +19,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import __version__
+from . import __version__, clock
 from .mqtt import MQTTClient
 
 log = logging.getLogger("link.dashboard")
@@ -92,8 +92,8 @@ class Dashboard:
                         given = ""
                     if hmac.compare_digest(given.encode(), dashboard.password.encode()):
                         return True
-                    now = time.time()
-                    if now - dashboard.failed.get(address, 0) > 60:      # at most one trace line per minute and address
+                    now = clock.stopwatch()
+                    if now - dashboard.failed.get(address, -999) > 60:      # at most one trace line per minute and address
                         dashboard.failed[address] = now
                         dashboard.agent.trace.add("dashboard", "wrong password", who=address)
                     time.sleep(1)
@@ -220,7 +220,8 @@ class Dashboard:
             now["has_password"] = bool(now.pop("password"))
             now["connected"] = bool(client and client.connected.is_set())
             now["used"] = client is not None
-            now["since"] = agent.link_since.get(which)
+            since = agent.link_since.get(which)
+            now["for_s"] = int(clock.stopwatch() - since) if since is not None else None
             now["error"] = (client.last_error if client and not now["connected"] else "") or ""
             brokers[which] = now
         return dict(token=self.token, vessel=agent.vessel, version=__version__, now=int(time.time()),
@@ -273,7 +274,7 @@ button.b{background:#1b2c42;border:1px solid var(--line);color:var(--text);paddi
   <span style="flex:1"></span><a class="b" id="csv" href="/api/trace.csv" style="text-decoration:none"><button class="b">Download CSV</button></a></div>
  <div class="card" style="margin-bottom:12px"><div class="row" style="align-items:flex-end"><div style="flex:0 0 180px"><label style="margin-top:0">Name</label><input type="text" id="nby" placeholder="Who is writing"></div>
   <div><label style="margin-top:0">Commissioning note</label><input type="text" id="ntext" placeholder="e.g. GPS 1 connected to port 10111, checked against the bridge display"></div><button class="b p" id="nadd">Add note</button></div></div>
- <div class="card"><div class="wrap"><table><thead><tr><th>Time (local)</th><th>Kind</th><th>Event</th><th>Who</th><th>Detail</th></tr></thead><tbody id="rows"></tbody></table></div><div class="note" id="tcount"></div></div>
+ <div class="card"><div class="wrap"><table><thead><tr><th>#</th><th>Time (UTC, vessel clock)</th><th>Kind</th><th>Event</th><th>Who</th><th>Detail</th></tr></thead><tbody id="rows"></tbody></table></div><div class="note" id="tcount"></div></div>
 </section>
 </main>
 <script>
@@ -283,17 +284,23 @@ const KINDS=["link","broker","client","ssh","action","watchdog","grant","setting
 document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>{document.querySelectorAll("nav button,section").forEach(e=>e.classList.remove("on"));b.classList.add("on");$("#"+b.dataset.tab).classList.add("on")});
 const span=s=>{s=Math.max(0,Math.floor(s));const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return d?`${d}d ${h}h`:h?`${h}h ${m}m`:m?`${m}m`:`${s}s`};
 const size=n=>{const u=["B","KB","MB","GB","TB"];let i=0;while(n>=1024&&i<4){n/=1024;i++}return n.toFixed(i>1?1:0)+" "+u[i]};
-const when=ts=>{const d=new Date(ts*1000),p=n=>String(n).padStart(2,"0");return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`};
+const when=ts=>{const d=new Date(ts*1000),p=n=>String(n).padStart(2,"0");return `${d.getUTCFullYear()}-${p(d.getUTCMonth()+1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}`};
+const diff=g=>Math.abs(g)<5?"the same":(g>0?"+":"-")+span(Math.abs(g));
 async function post(path,body){const r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json","X-Solrex-Token":token},body:JSON.stringify(body)});return r.json()}
 function card(title,dot,big,sub,extra=""){return `<div class="card"><h2>${title}</h2><div class="big"><span class="dot ${dot}"></span>${big}</div><div class="sub">${sub}</div>${extra}</div>`}
 function overview(s){const st=s.status,h=st.health||{},b=s.brokers,c=[];
  for(const [k,name] of [["remote","Remote broker"],["local","On-board broker"]]){const x=b[k];
   if(!x.used){c.push(card(name,"","Not used","No watchdog checks a topic"));continue}
-  c.push(card(name,x.connected?"ok":"bad",x.connected?"Connected":"Not connected",`${esc(x.host)}:${esc(x.port)}${x.tls?" · TLS":""}${x.username?" · user "+esc(x.username):""}`+(x.connected&&x.since?`<br>for ${span(s.now-x.since)}`:"")+(x.error?`<br><span class="bad">${esc(x.error)}</span>`:"")))}
+  c.push(card(name,x.connected?"ok":"bad",x.connected?"Connected":"Not connected",`${esc(x.host)}:${esc(x.port)}${x.tls?" · TLS":""}${x.username?" · user "+esc(x.username):""}`+(x.connected&&x.for_s!=null?`<br>for ${span(x.for_s)}`:"")+(x.error?`<br><span class="bad">${esc(x.error)}</span>`:"")))}
  const ssh=st.ssh||{},n=(ssh.sessions||[]).length;
  c.push(card("Remote SSH",ssh.open?(n?"warn":"ok"):"",ssh.open?(n?`${n} session${n>1?"s":""} open`:"Access open"):"Closed on board",
-  (ssh.open?(ssh.until?`until ${when(ssh.until).slice(11,16)}, granted by ${esc(ssh.granted_by||"?")}`:"no grant required"):"open it with: sudo solrex-link-grant open")+(ssh.sessions||[]).map(x=>`<br>${esc(x.user)} since ${when(x.since).slice(11,16)}`).join("")));
- c.push(card("Server","ok",esc(h.host||"?"),`up ${span(h.uptime_s||0)} · load ${(h.load||[]).map(x=>x.toFixed(2)).join(" ")} · ${h.cpus||"?"} cpu`+(h.temperature_c!=null?` · ${h.temperature_c} °C`:"")+`<br>Link ${esc(s.version)}, running ${span(s.now-st.started)}`));
+  (ssh.open?(ssh.left_s!=null?`for another ${span(ssh.left_s)}, granted by ${esc(ssh.granted_by||"?")}`:"no grant required"):"open it with: sudo solrex-link-grant open")+(ssh.sessions||[]).map(x=>`<br>${esc(x.user)} for ${span(x.for_s)}`).join("")));
+ c.push(card("Server","ok",esc(h.host||"?"),`up ${span(h.uptime_s||0)} · load ${(h.load||[]).map(x=>x.toFixed(2)).join(" ")} · ${h.cpus||"?"} cpu`+(h.temperature_c!=null?` · ${h.temperature_c} °C`:"")+`<br>Link ${esc(s.version)}, running ${span(st.running_s)}`));
+ const gap=Math.round(s.now-Date.now()/1000),ref=st.clock_reference,far=Math.abs(gap)>120;
+ c.push(card("Vessel clock",far?"warn":"ok",esc((st.utc||"").replace("T"," ").replace("Z",""))+" UTC",
+  (far?`${span(Math.abs(gap))} ${gap>0?"ahead of":"behind"} this browser's clock`:"same as this browser's clock")+
+  (ref?`<br>${esc(diff(ref.difference_s))} against ${esc(ref.by)}'s computer (${span(ref.ago_s)} ago)`:"")+
+  "<br>Nothing depends on it: time limits run on a stopwatch."));
  if(h.cpu_percent!=null)c.push(card("CPU",h.cpu_percent>90?"warn":"ok",h.cpu_percent.toFixed(0)+" %","",`<div class="bar"><i style="width:${h.cpu_percent}%"></i></div>`));
  if(h.memory_used_percent!=null)c.push(card("Memory",h.memory_used_percent>90?"warn":"ok",h.memory_used_percent.toFixed(0)+" %","of "+size(h.memory_total||0),`<div class="bar"><i style="width:${h.memory_used_percent}%"></i></div>`));
  for(const [p,d] of Object.entries(h.disks||{}))c.push(card("Disk "+esc(p),d.used_percent>90?"bad":d.used_percent>80?"warn":"ok",d.used_percent.toFixed(0)+" %","of "+size(d.total),`<div class="bar"><i style="width:${d.used_percent}%"></i></div>`));
@@ -301,7 +308,7 @@ function overview(s){const st=s.status,h=st.health||{},b=s.brokers,c=[];
  const sv=Object.entries(st.services||{});
  $("#services").innerHTML=sv.length?"<tr><th>Service</th><th>State</th><th>Unit</th><th>Group</th><th>Restarts</th><th>Problem</th></tr>"+sv.map(([n,x])=>`<tr><td>${esc(n)}</td><td class="${x.state=="ok"?"ok":x.state=="starting"||x.state=="restarting"?"warn":"bad"}">${esc(x.state)}</td><td>${esc(x.unit||"")}</td><td>${esc(x.group||"")}</td><td>${x.restarts||0}</td><td>${esc((x.problems||[]).join("; "))}</td></tr>`).join(""):"<tr><td class='sub'>No [watch:...] sections in the configuration.</td></tr>";
  $("#ccount").textContent=s.clients_count!=null?`· ${s.clients_count} connected now (broker count)`:"";
- $("#clients").innerHTML=s.clients.length?"<tr><th>Client</th><th>State</th><th>Address</th><th>User</th><th>Since / last seen</th><th>Connects</th></tr>"+s.clients.map(x=>`<tr><td>${esc(x.id)}</td><td class="${x.connected?"ok":"sub"}">${x.connected?"connected":"gone"+(x.reason?" ("+esc(x.reason)+")":"")}</td><td>${esc(x.address||"")}</td><td>${esc(x.user||"")}</td><td class="t">${when(x.ts)}</td><td>${x.count}</td></tr>`).join(""):"<tr><td class='sub'>Nothing seen yet. The broker must publish its log (Server/tools/setup-broker.sh sets this).</td></tr>"}
+ $("#clients").innerHTML=s.clients.length?"<tr><th>Client</th><th>State</th><th>Address</th><th>User</th><th>Since</th><th>Connects</th></tr>"+s.clients.map(x=>`<tr><td>${esc(x.id)}</td><td class="${x.connected?"ok":"sub"}">${x.connected?"connected":"gone"+(x.reason?" ("+esc(x.reason)+")":"")}</td><td>${esc(x.address||"")}</td><td>${esc(x.user||"")}</td><td class="t">${span(x.ago_s)} ago</td><td>${x.count}</td></tr>`).join(""):"<tr><td class='sub'>Nothing seen yet. The broker must publish its log (Server/tools/setup-broker.sh sets this).</td></tr>"}
 function forms(s){if(formsDone)return;formsDone=true;
  $("#forms").innerHTML=[["remote","Remote broker (shore)","The Link connects out to it. Remote SSH, status and remote restart go through it."],["local","On-board broker","This server. Read only, for the watchdog topic checks and the client list."]].map(([k,t,d])=>{const x=s.brokers[k];return `<div class="card" data-k="${k}"><h2>${t}</h2><div class="sub">${d}</div>
   <div class="row"><div style="flex:3"><label>Host</label><input type="text" name="host" value="${esc(x.host)}"></div><div><label>Port</label><input type="number" name="port" value="${esc(x.port)}"></div></div>
@@ -315,8 +322,8 @@ function forms(s){if(formsDone)return;formsDone=true;
   try{const r=await post("/api/mqtt/"+b.dataset.a,v);m.className="msg "+(r.ok?"ok":"bad");m.textContent=r.text;if(r.ok&&b.dataset.a=="save")setTimeout(()=>location.reload(),9000)}catch(e){m.className="msg bad";m.textContent="No answer from the Link"}
   c.querySelectorAll("button").forEach(x=>x.disabled=false)})}
 function drawTrace(){const q=$("#q").value.toLowerCase(),rows=trace.filter(e=>!off.has(e.kind)&&(!q||JSON.stringify(e).toLowerCase().includes(q))).slice(-800).reverse();
- $("#rows").innerHTML=rows.map(e=>`<tr><td class="t">${when(e.ts)}</td><td><span class="tag k-${esc(e.kind)}">${esc(e.kind)}</span></td><td>${esc(e.event)}</td><td>${esc(e.who)}</td><td>${esc(e.detail)}</td></tr>`).join("");
- $("#tcount").textContent=`${rows.length} of ${trace.length} entries shown. The file on the server keeps everything.`}
+ $("#rows").innerHTML=rows.map(e=>`<tr><td class="t">${e.n??""}</td><td class="t">${esc((e.time||"").replace("T"," ").replace("Z",""))}</td><td><span class="tag k-${esc(e.kind)}">${esc(e.kind)}</span></td><td>${esc(e.event)}</td><td>${esc(e.who)}</td><td>${esc(e.detail)}</td></tr>`).join("");
+ $("#tcount").textContent=`${rows.length} of ${trace.length} entries shown. The file on the server keeps everything. Times are UTC as this server's clock had them; # gives the true order.`}
 $("#chips").innerHTML=KINDS.map(k=>`<span class="tag chip k-${k}" data-k="${k}">${k}</span>`).join("");
 document.querySelectorAll(".chip").forEach(c=>c.onclick=()=>{off.has(c.dataset.k)?off.delete(c.dataset.k):off.add(c.dataset.k);c.classList.toggle("off");drawTrace()});
 $("#q").oninput=drawTrace;

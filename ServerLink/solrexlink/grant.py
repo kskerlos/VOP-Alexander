@@ -3,34 +3,40 @@
     sudo solrex-link-grant open --hours 2 --by "Chief Engineer"
     sudo solrex-link-grant close
     solrex-link-grant status
+
+The time limit runs on the server's stopwatch (see clock.py), not on its date and time: two hours
+are two hours even when the server's clock is wrong or jumps. A restart of the server closes it.
 """
 import argparse
 import json
 import os
 import sys
-import time
 
-from . import config
+from . import clock, config
 
 DEFAULT_FILE = "/var/lib/solrex-link/grant.json"
 
 
 def read(path):
-    """(open?, until, by). A file that is missing or unreadable means closed."""
+    """(open?, seconds left, by). A file that is missing, unreadable or from an earlier boot means closed."""
     try:
         with open(path) as handle:
             data = json.load(handle)
-        until = float(data.get("until", 0))
-        return until > time.time(), until, str(data.get("by", ""))
+        left = float(data.get("until_stopwatch", 0)) - clock.stopwatch()
+        if data.get("boot") != clock.boot_id() or left <= 0:
+            return False, 0.0, ""
+        return True, left, str(data.get("by", ""))
     except (OSError, ValueError, TypeError, AttributeError):
         return False, 0.0, ""
 
 
-def write(path, until, by):
+def write(path, seconds, by):
+    """Opens for `seconds` from now; 0 closes."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     temporary = path + ".tmp"
     with open(temporary, "w") as handle:
-        json.dump({"until": until, "by": by, "granted_at": time.time()}, handle)
+        json.dump({"until_stopwatch": clock.stopwatch() + seconds if seconds > 0 else 0, "boot": clock.boot_id(),
+                   "by": by, "seconds": seconds, "written_utc": clock.utc()}, handle)
     os.replace(temporary, path)
 
 
@@ -48,15 +54,16 @@ def main():
         if args.action == "open":
             if not 0 < args.hours <= limit:
                 sys.exit("hours must be more than 0 and at most %g" % limit)
-            write(path, time.time() + args.hours * 3600, args.by)
+            write(path, args.hours * 3600, args.by)
         elif args.action == "close":
             write(path, 0, args.by)
     except PermissionError:
         sys.exit("not allowed: run it with sudo")
-    is_open, until, by = read(path)
+    is_open, left, by = read(path)
     if is_open:
-        print("Remote access is OPEN until %s (%.0f min left), granted by %s"
-              % (time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(until)), (until - time.time()) / 60, by or "?"))
+        print("Remote access is OPEN for another %s, granted by %s" % (clock.span(left), by or "?"))
+    elif not cfg.getboolean("link", "require_grant", fallback=True):
+        print("Remote access needs no grant on this server (require_grant = no)")
     else:
         print("Remote access is CLOSED")
 

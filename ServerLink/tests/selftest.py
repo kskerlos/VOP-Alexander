@@ -198,9 +198,11 @@ with open(easy, "w") as handle:
 code, out, err = call(easy, "ping")
 check("a key in the easy-to-type form works (dashes, spaces and capitals do not matter)", code == 0 and "running" in out, out + err)
 import solrexlink.agent as agent_module  # noqa: E402
+from solrexlink.agent import sign, sign_stamped  # noqa: E402
+from solrexlink import clock as link_clock  # noqa: E402
 
 
-class ShiftedClock:                               # the vessel's clock 8.5 hours ahead, as met on the first real server
+class ShiftedClock:                               # the vessel's date and time 8.5 hours ahead, as met on the first real server
     def __getattr__(self, name):
         return getattr(time, name)
 
@@ -212,12 +214,79 @@ class ShiftedClock:                               # the vessel's clock 8.5 hours
 real_clock, agent_module.time = agent_module.time, ShiftedClock()
 wait(lambda: st().get("ts", 0) > time.time() + 30000, 6)
 code, out, err = call(good, "ping")
-check("vessel clock hours off: requests still work (stamped with the vessel's time) and the client says so",
-      code == 0 and "running" in out and "vessel clock" in err, out + err)
+check("vessel clock 8.5 hours off: requests work, no clock is compared", code == 0 and "running" in out and err == "", out + err)
 code, out, err = call(good, "status")
-check("...and status names the clock difference instead of a negative age", "CLOCK" in out and "ahead of" in out and "-" not in out.split("\n")[0], out)
+check("...status shows the vessel's UTC time and the difference", "vessel clock" in out and "8h 30m ahead of" in out, out)
+check("...the trace keeps the asking computer's UTC time and the difference of the clocks",
+      wait(lambda: any(e.get("clock_difference") == "+8h 30m" and e.get("client_utc", "").endswith("Z") for e in agent.trace.since(0))),
+      str(agent.trace.since(0)[-2:]))
+check("...and the status tells who gave the last reference time", wait(lambda: (st().get("clock_reference") or {}).get("by") == "kostas", 5))
 agent_module.time = real_clock
 wait(lambda: abs(st().get("ts", 0) - time.time()) < 60, 6)
+
+# tickets, by hand
+tickets, replies = {}, {}
+raw = MQTTClient("127.0.0.1", shore.port, client_id="raw")
+raw.on_message = lambda t, p, r: (tickets if "/ticket/" in t else replies).__setitem__(t.rsplit("/", 1)[1], json.loads(p))
+raw.subscribe("testship/link/ticket/+", qos=1)
+raw.subscribe("testship/link/reply/+", qos=1)
+raw.start()
+raw.wait_connected()
+time.sleep(0.3)
+
+
+def ask(rid, ticket=None, signer=None, **extra):
+    if ticket is None:
+        raw.publish("testship/link/hello", json.dumps({"id": rid}), qos=1)
+        wait(lambda: rid in tickets, 5)
+        ticket = tickets[rid]["ticket"]
+    body = dict(user="kostas", id=rid, ticket=ticket, action="ping", arg="", client_utc="", mac=sign(key, "testship", "kostas", rid, ticket, "ping", "", ""))
+    body.update(extra)
+    raw.publish("testship/link/cmd", json.dumps(body), qos=1)
+    return body
+
+
+first = ask("a" * 16)
+check("a request with a fresh ticket is answered", wait(lambda: replies.get("a" * 16, {}).get("ok") is True, 5), str(replies))
+replies.clear()
+raw.publish("testship/link/cmd", json.dumps(first), qos=1)             # the very same message again
+check("the same request sent again is refused: a ticket works once", wait(lambda: replies.get("a" * 16, {}).get("ok") is False, 5)
+      and "not valid" in replies["a" * 16]["text"], str(replies))
+replies.clear()
+ask("b" * 16, ticket="0" * 32)
+check("a made-up ticket is refused", wait(lambda: replies.get("b" * 16, {}).get("ok") is False, 5), str(replies))
+agent.ticket_seconds = 0.2
+replies.clear()
+raw.publish("testship/link/hello", json.dumps({"id": "c" * 16}), qos=1)
+wait(lambda: "c" * 16 in tickets, 5)
+time.sleep(0.6)
+ask("c" * 16, ticket=tickets["c" * 16]["ticket"])
+check("a ticket that ran out on the stopwatch is refused", wait(lambda: replies.get("c" * 16, {}).get("ok") is False, 5), str(replies))
+agent.ticket_seconds = 60
+replies.clear()
+stamp = int(time.time())
+old = dict(user="kostas", id="d" * 16, ts=stamp, nonce="n1", action="ping", arg="", mac=sign_stamped(key, "testship", "kostas", "d" * 16, stamp, "n1", "ping", ""))
+raw.publish("testship/link/cmd", json.dumps(old), qos=1)
+check("a client older than 0.4.0 (time stamp) is still accepted", wait(lambda: replies.get("d" * 16, {}).get("ok") is True, 5), str(replies))
+agent.accept_stamped = False
+replies.clear()
+old.update(id="e" * 16, nonce="n2", mac=sign_stamped(key, "testship", "kostas", "e" * 16, stamp, "n2", "ping", ""))
+raw.publish("testship/link/cmd", json.dumps(old), qos=1)
+check("...and refused with a clear text when accept_stamped = no", wait(lambda: "newer client" in replies.get("e" * 16, {}).get("text", ""), 5), str(replies))
+agent.accept_stamped = True
+raw.stop()
+
+# the grant runs on the stopwatch
+grant.write(grant_file, 3600, "Chief Engineer")
+ok_open = grant.read(grant_file)[0] and 3590 < grant.read(grant_file)[1] <= 3600
+saved = json.load(open(grant_file))
+check("grant: no date or time in the file, only stopwatch and boot", ok_open and "until_stopwatch" in saved and saved["boot"] == link_clock.boot_id() and "until" not in saved)
+saved["boot"] = "another-boot"
+json.dump(saved, open(grant_file, "w"))
+check("grant: closed after a restart of the server (other boot)", grant.read(grant_file)[0] is False)
+grant.write(grant_file, 0, "Chief Engineer")
+time.sleep(2.5)
+
 code, out, err = call(good, "status")
 check("status shows health, services and events", code == 0 and "ONLINE" in out and "GAVE UP" in out and "memory" in out and "last events" in out, out + err)
 code, out, err = call(bad, "--timeout", "3", "restart", "stubborn")
@@ -247,7 +316,7 @@ code, out, err = call(good, "--timeout", "6", "proxy")
 check("grant closed on board: SSH is refused with the reason", code == 1 and "closed on board" in err, err)
 code, out, err = call(bad, "--timeout", "3", "proxy")
 check("wrong key: no answer at all", code == 1 and "no answer" in err and out == "", err)
-grant.write(grant_file, time.time() + 3600, "Chief Engineer")
+grant.write(grant_file, 3600, "Chief Engineer")
 check("grant opened: status shows it", wait(lambda: st().get("ssh", {}).get("open") is True, 6))
 p = client(good, "proxy")
 banner = p.stdout.read(14)
@@ -346,7 +415,7 @@ check("trace has the client events and the wrong dashboard password",
       and any(e["kind"] == "client" and e["event"] == "refused" for e in trace_now)
       and any(e["kind"] == "dashboard" and e["event"] == "wrong password" for e in trace_now))
 code, text = http("/api/trace.csv")
-check("trace downloads as CSV", code == 200 and text.startswith("time (UTC),kind,event,who,detail") and "GPS 1 checked" in text)
+check("trace downloads as CSV", code == 200 and text.startswith("n,\"time (UTC, vessel clock)\",stopwatch s,kind,event,who,detail") and "GPS 1 checked" in text)
 code, answer = http("/api/mqtt/test", {"which": "remote", "host": "127.0.0.1", "port": shore.port, "tls": False}, token=token)
 check("test connection: working settings pass", code == 200 and answer["ok"], str(answer))
 dead = socket.socket()

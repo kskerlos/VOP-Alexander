@@ -29,7 +29,7 @@ import socket
 import threading
 import time
 
-from . import __version__, config, grant
+from . import __version__, clock, config, grant
 from .dashboard import Dashboard
 from .health import Health
 from .trace import Trace, parse_broker_log
@@ -62,7 +62,14 @@ def key_ok(key):
     return len(plain) >= 24 and re.fullmatch(r"[A-Za-z0-9]+", plain) is not None
 
 
-def sign(key, vessel, user, request_id, stamp, nonce, action="ssh", arg=""):
+def sign(key, vessel, user, request_id, ticket, action="ssh", arg="", client_utc=""):
+    """Signature of a request. `ticket` is the one-time number the vessel handed out for this request."""
+    message = "|".join((vessel, user, request_id, ticket, action, arg, str(client_utc))).encode()
+    return hmac.new(key_bytes(key), message, hashlib.sha256).hexdigest()
+
+
+def sign_stamped(key, vessel, user, request_id, stamp, nonce, action="ssh", arg=""):
+    """The form of versions before 0.4.0, with a time stamp. Still accepted while accept_stamped = yes."""
     message = "|".join((vessel, user, request_id, str(stamp), nonce, action, arg)).encode()
     return hmac.new(key_bytes(key), message, hashlib.sha256).hexdigest()
 
@@ -84,7 +91,7 @@ def notify(state):
 class Session:
     def __init__(self, agent, sid, user, sock):
         self.agent, self.sid, self.user, self.sock = agent, sid, user, sock
-        self.started = time.time()
+        self.started = clock.stopwatch()
         self.link = Link(agent.mqtt, "%s/s/%s/down" % (agent.base, sid), sock.sendall, self._closed, agent.window)
         threading.Thread(target=self._pump, name="ssh-" + sid, daemon=True).start()
 
@@ -121,7 +128,11 @@ class Agent:
         self.allow_reboot = s.getboolean("allow_reboot", fallback=True)
         self.grant_file = s.get("grant_file", grant.DEFAULT_FILE).strip()
         self.max_sessions = s.getint("max_sessions", fallback=2)
-        self.skew = s.getfloat("max_clock_skew", fallback=300)
+        self.skew = s.getfloat("max_clock_skew", fallback=300)        # only for requests of versions before 0.4.0
+        self.accept_stamped = s.getboolean("accept_stamped", fallback=True)
+        self.ticket_seconds = s.getfloat("ticket_seconds", fallback=60)
+        self.tickets = {}                     # request id -> (ticket, stopwatch value when it ends)
+        self.clock_reference = None           # last time a remote computer told us its UTC time
         self.window = s.getint("window_bytes", fallback=1 << 20)
         self.trace = Trace(s.get("trace_log", s.get("audit_log", "")).strip())
         self.link_since = {}                  # remote / local: connected since
@@ -147,7 +158,7 @@ class Agent:
         self.stop = threading.Event()
         self.exit_code = 0
         self._status_due = 0
-        self.started = time.time()
+        self.started = clock.stopwatch()
         self.mqtt = config.broker(cfg, "link", "solrex-link-" + self.vessel, name="link.mqtt",
                                   will=(self.base + "/status", json.dumps({"online": False}).encode(), True))
         self.mqtt.on_connect = self._on_connect
@@ -178,7 +189,7 @@ class Agent:
     def _link_event(self, which, up):
         client = self.mqtt if which == "remote" else self.local
         name = "remote broker" if which == "remote" else "on-board broker"
-        self.link_since[which] = int(time.time()) if up else None
+        self.link_since[which] = clock.stopwatch() if up else None
         self.trace.add("broker", "%s %s" % (name, "connected" if up else "connection lost"),
                        detail="%s:%s%s" % (client.host, client.port, "" if up or not client.last_error else " - " + client.last_error))
 
@@ -198,21 +209,22 @@ class Agent:
             if client_id.startswith("solrex-link-test-"):
                 return
             with self.lock:
-                entry = self.clients.setdefault(client_id, dict(id=client_id, address="", user="", count=0, connected=False, ts=0, reason=""))
-                entry["ts"] = int(time.time())
+                entry = self.clients.setdefault(client_id, dict(id=client_id, address="", user="", count=0, connected=False, at=0, reason=""))
+                entry["at"] = clock.stopwatch()
                 if event == "connected":
                     entry.update(connected=True, address=address, user=user, reason="", count=entry["count"] + 1)
                 else:
                     entry.update(connected=False, reason=detail or event)
                 address, user = entry["address"], entry["user"]
                 if len(self.clients) > 500:
-                    for old in sorted(self.clients.values(), key=lambda c: c["ts"])[:100]:
+                    for old in sorted(self.clients.values(), key=lambda c: c["at"])[:100]:
                         self.clients.pop(old["id"], None)
             self.trace.add("client", event, who=client_id, detail=", ".join(x for x in (address, ("user " + user) if user else "", detail) if x))
 
     def clients_list(self):
         with self.lock:
-            return sorted((dict(c) for c in self.clients.values()), key=lambda c: (not c["connected"], c["id"]))
+            now = clock.stopwatch()
+            return sorted((dict(c, ago_s=int(now - c["at"])) for c in self.clients.values()), key=lambda c: (not c["connected"], c["id"]))
 
     def save_broker(self, section, values):
         config.save_broker(self.cfg, section, values)
@@ -236,7 +248,7 @@ class Agent:
             self.trace.add(kind, event, who=who, **fields)
 
     def event(self, watch, kind, detail):
-        entry = dict(ts=int(time.time()), watch=watch, event=kind, detail=detail)
+        entry = dict(ts=int(time.time()), utc=clock.utc(), watch=watch, event=kind, detail=detail)
         with self.lock:
             self.events = (self.events + [entry])[-20:]
         log.warning("watch %s: %s - %s", watch, kind, detail)
@@ -244,14 +256,20 @@ class Agent:
         self.mqtt.publish(self.base + "/event", json.dumps(entry, separators=(",", ":")), qos=1, timeout=2)
 
     def snapshot(self):
-        is_open, until, by = grant.read(self.grant_file)
+        is_open, left, by = grant.read(self.grant_file)
+        now = clock.stopwatch()
         with self.lock:
-            sessions = [dict(id=x.sid, user=x.user, since=int(x.started)) for x in self.sessions.values()]
+            sessions = [dict(id=x.sid, user=x.user, for_s=int(now - x.started)) for x in self.sessions.values()]
             events = list(self.events)
+            reference = dict(self.clock_reference) if self.clock_reference else None
+        if reference:
+            reference["ago_s"] = int(now - reference.pop("at"))
         payload = dict(
-            online=True, ts=int(time.time()), version=__version__, started=int(self.started),
+            online=True, version=__version__, running_s=int(now - self.started),
+            # the date and time this server believes in (UTC). Never used to decide anything.
+            ts=int(time.time()), utc=clock.utc(), clock_reference=reference,
             ssh=dict(require_grant=self.require_grant, open=is_open or not self.require_grant,
-                     until=int(until) if is_open else None, granted_by=by if is_open else None, sessions=sessions),
+                     left_s=int(left) if is_open else None, granted_by=by if is_open else None, sessions=sessions),
             actions=dict(require_grant=self.actions_require_grant, reboot=self.allow_reboot),
             health=self.health.read(),
             services={name: w.summary() for name, w in self.watches.items()},
@@ -269,7 +287,9 @@ class Agent:
         self._link_event("remote", True)
 
     def _on_message(self, topic, payload, _retain):
-        if topic == self.base + "/req":
+        if topic == self.base + "/hello":
+            self._hello(payload)
+        elif topic == self.base + "/req":
             threading.Thread(target=self._ssh_request, args=(payload,), daemon=True).start()
         elif topic == self.base + "/cmd":
             threading.Thread(target=self._action_request, args=(payload,), daemon=True).start()
@@ -280,35 +300,84 @@ class Agent:
                 if session:
                     session.link.feed(payload)
 
+    def _hello(self, payload):
+        """Hands out a ticket: a random number, good for one request and for ticket_seconds on the stopwatch.
+        Anybody on the broker may ask; a ticket is worth nothing without a key."""
+        try:
+            rid = str(json.loads(payload.decode("utf-8"))["id"])
+        except (ValueError, KeyError, TypeError, UnicodeDecodeError):
+            return
+        if not REQUEST_ID.match(rid):
+            return
+        now = clock.stopwatch()
+        with self.lock:
+            for old in [i for i, (_t, end) in self.tickets.items() if end < now]:
+                del self.tickets[old]
+            if len(self.tickets) >= 500:              # flooded with hellos: let the old ones run out first
+                return
+            ticket = os.urandom(16).hex()
+            self.tickets[rid] = (ticket, now + self.ticket_seconds)
+        self.mqtt.publish("%s/ticket/%s" % (self.base, rid), json.dumps(
+            dict(ticket=ticket, seconds=int(self.ticket_seconds), vessel_utc=clock.utc(), version=__version__)), qos=1)
+
     def _verify(self, payload, kind):
-        """The signed request as a dict, or None. Refusals of unsigned requests are silent."""
+        """The signed request as a dict, or None. Refusals of requests that are not signed correctly are silent.
+        No clock of any machine is compared: a request is fresh because it carries a ticket of this vessel."""
         try:
             r = json.loads(payload.decode("utf-8"))
-            r = dict(user=str(r["user"]), id=str(r["id"]), nonce=str(r["nonce"]), ts=int(r["ts"]), mac=str(r["mac"]),
+            stamped = "ticket" not in r
+            r = dict(user=str(r["user"]), id=str(r["id"]), mac=str(r["mac"]), ticket=str(r.get("ticket", ""))[:64],
+                     nonce=str(r.get("nonce", ""))[:64], ts=int(r.get("ts", 0)), client_utc=str(r.get("client_utc", ""))[:20],
                      client=str(r.get("from", ""))[:60], action=str(r.get("action", "ssh"))[:20], arg=str(r.get("arg", ""))[:60])
         except (ValueError, KeyError, TypeError, UnicodeDecodeError, AttributeError):
             self.audit("refused", kind=kind, reason="request not readable")
             return None
-        if not REQUEST_ID.match(r["id"]) or len(r["nonce"]) > 64:
+        if not REQUEST_ID.match(r["id"]):
             self.audit("refused", kind=kind, reason="bad request id", user=r["user"][:40])
             return None
         key = self.keys.get(r["user"].lower())
-        expected = sign(key, self.vessel, r["user"], r["id"], r["ts"], r["nonce"], r["action"], r["arg"]) if key else ""
+        if not key:
+            expected = ""
+        elif stamped:
+            expected = sign_stamped(key, self.vessel, r["user"], r["id"], r["ts"], r["nonce"], r["action"], r["arg"])
+        else:
+            expected = sign(key, self.vessel, r["user"], r["id"], r["ticket"], r["action"], r["arg"], r["client_utc"])
         if not key or not hmac.compare_digest(expected, r["mac"]):
             self.audit("refused", kind=kind, reason="unknown user or wrong key", user=r["user"][:40], client=r["client"])
             return None
-        if abs(time.time() - r["ts"]) > self.skew:
-            self.audit("refused", kind=kind, reason="request too old or clock difference", user=r["user"], client=r["client"])
-            r["error"] = "request time differs from the vessel clock by more than %d s" % self.skew
+        if stamped:                                   # a client older than 0.4.0
+            if not self.accept_stamped:
+                r["error"] = "this vessel needs a newer client (0.4.0 or later)"
+                return r
+            if abs(time.time() - r["ts"]) > self.skew:
+                self.audit("refused", kind=kind, reason="old client, and its time stamp does not fit the vessel clock", user=r["user"], client=r["client"])
+                r["error"] = "request time differs from the vessel clock by more than %d s" % self.skew
+                return r
+            now = clock.stopwatch()
+            with self.lock:
+                for old in [n for n, end in self.tickets.items() if end[1] < now]:
+                    del self.tickets[old]
+                if ("stamp", r["nonce"]) in self.tickets:
+                    self.audit("refused", kind=kind, reason="request repeated", user=r["user"], client=r["client"])
+                    return None
+                self.tickets[("stamp", r["nonce"])] = ("", now + 2 * self.skew)
+            r["note"] = "old client (time stamp)"
             return r
         with self.lock:
-            now = time.time()
-            for old in [n for n, seen in self.nonces.items() if now - seen > 2 * self.skew]:
-                del self.nonces[old]
-            if r["nonce"] in self.nonces:
-                self.audit("refused", kind=kind, reason="request repeated", user=r["user"], client=r["client"])
-                return None
-            self.nonces[r["nonce"]] = now
+            ticket, end = self.tickets.pop(r["id"], ("", 0))          # one ticket, one request
+        if not ticket or not hmac.compare_digest(ticket, r["ticket"]) or end < clock.stopwatch():
+            self.audit("refused", kind=kind, reason="ticket unknown, used or run out", user=r["user"], client=r["client"])
+            r["error"] = "the ticket is not valid any more - try again"
+            return r
+        # the other computer told us its UTC time: keep the difference, for reading the logs later
+        try:
+            theirs = int(r["client_utc"])
+            gap = int(time.time()) - theirs
+            r["times"] = dict(client_utc=clock.utc(theirs), clock_difference=clock.difference(gap))
+            with self.lock:
+                self.clock_reference = dict(by=r["user"], client=r["client"], difference_s=gap, at=clock.stopwatch())
+        except ValueError:
+            r["times"] = {}
         return r
 
     def _refuse_ssh(self, sid, reason):
@@ -321,7 +390,7 @@ class Agent:
         sid, user = r["id"], r["user"]
         if r.get("error"):
             return self._refuse_ssh(sid, r["error"])
-        is_open, _until, by = grant.read(self.grant_file)
+        is_open, _left, by = grant.read(self.grant_file)
         if self.require_grant and not is_open:
             self.audit("refused", kind="ssh", reason="remote access is closed on board", user=user, client=r["client"])
             return self._refuse_ssh(sid, "remote access is closed on board (ask the vessel to open it)")
@@ -341,7 +410,8 @@ class Agent:
         with self.lock:
             self.sessions[sid] = session
         session.link.send_open()
-        self.audit("ssh opened", session=sid, user=user, client=r["client"], granted_by=by if is_open else None)
+        self.audit("ssh opened", session=sid, user=user, client=r["client"], granted_by=by if is_open else None,
+                   note=r.get("note"), **r.get("times", {}))
         self._status_due = 0
 
     def ended(self, session, reason):
@@ -349,7 +419,7 @@ class Agent:
             known = self.sessions.pop(session.sid, None)
         if known:
             self.audit("ssh closed", session=session.sid, user=session.user, reason=reason,
-                       seconds=int(time.time() - session.started),
+                       seconds=int(clock.stopwatch() - session.started),
                        bytes_to_vessel=session.link.bytes_in, bytes_from_vessel=session.link.bytes_out)
             self._status_due = 0
 
@@ -360,7 +430,7 @@ class Agent:
         action, arg, user = r["action"], r["arg"], r["user"]
 
         def reply(ok, text):
-            self.audit("action", action=action, arg=arg, user=user, client=r["client"], ok=ok, result=text)
+            self.audit("action", action=action, arg=arg, user=user, client=r["client"], ok=ok, result=text, **r.get("times", {}))
             self.mqtt.publish("%s/reply/%s" % (self.base, r["id"]), json.dumps(dict(ok=ok, text=text)), qos=1)
 
         if r.get("error"):
@@ -409,6 +479,7 @@ class Agent:
                  ", ".join(sorted(self.watches)) or "nothing")
         if not self.keys:
             log.warning("no keys in [keys]: every remote request will be refused")
+        self.mqtt.subscribe(self.base + "/hello", qos=1)
         self.mqtt.subscribe(self.base + "/req", qos=1)
         self.mqtt.subscribe(self.base + "/cmd", qos=1)
         self.mqtt.subscribe(self.base + "/s/+/up", qos=1)
@@ -417,19 +488,19 @@ class Agent:
             self.local.start()
         if self.dashboard:
             self.dashboard.start()
-        self.trace.add("link", "Link started", detail="version %s, watching: %s" % (__version__, ", ".join(sorted(self.watches)) or "nothing"))
+        self.trace.add("link", "Link started", detail="version %s, watching: %s; server up for %s" % (
+            __version__, ", ".join(sorted(self.watches)) or "nothing", clock.span(clock.stopwatch())))
         notify("READY=1")
         self._status_due, check_due, was_open = 0, time.monotonic() + self.check_interval, None
         while not self.stop.wait(1):
             now = time.monotonic()
             notify("WATCHDOG=1")
-            is_open, until, by = grant.read(self.grant_file)
+            is_open, left, by = grant.read(self.grant_file)
             if was_open is not None and is_open != was_open:
                 if is_open:
-                    self.trace.add("grant", "remote access opened on board", who=by,
-                                   detail="until %s" % time.strftime("%Y-%m-%d %H:%M %Z", time.localtime(until)))
+                    self.trace.add("grant", "remote access opened on board", who=by, detail="for %s" % clock.span(left))
                 else:
-                    self.trace.add("grant", "remote access closed", detail="closed on board or time ran out")
+                    self.trace.add("grant", "remote access closed", detail="closed on board, or its time ran out")
             if self.require_grant and not is_open:
                 for session in list(self.sessions.values()):
                     session.link.close("remote access was closed on board")
@@ -446,7 +517,7 @@ class Agent:
             if self.alive_file and self.mqtt.connected.is_set():
                 try:                                      # the updater checks this after a new release
                     with open(self.alive_file, "w") as handle:
-                        handle.write(str(int(time.time())))
+                        handle.write(str(int(clock.stopwatch())))      # stopwatch seconds, not date and time
                 except OSError:
                     pass
         notify("STOPPING=1")

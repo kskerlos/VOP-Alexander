@@ -18,7 +18,8 @@ restart_later() {      # the Link may be carrying the SSH session that runs this
 
 if [ "${1:-}" = "--verify" ]; then        # called by a timer after an update; $2 = release to go back to, $3 = was it connected before
     PREV="${2:-}"; WAS_CONNECTED="${3:-0}"
-    NOW=$(date +%s); SEEN=$(cat /run/solrex-link/alive 2>/dev/null || echo 0)
+    # stopwatch seconds (time since the machine started), not date and time: see solrexlink/clock.py
+    NOW=$(cut -d. -f1 /proc/uptime); SEEN=$(cat /run/solrex-link/alive 2>/dev/null || echo 0)
     ACTIVE=0; systemctl is-active --quiet solrex-link.service && ACTIVE=1
     CONNECTED=0; [ $((NOW - SEEN)) -lt 30 ] && CONNECTED=1
     # good: running, and connected - or not connected but the release before was not connected either
@@ -65,7 +66,7 @@ STAMP="$(date -u +%Y%m%d-%H%M%S)-$(cat "$HERE/VERSION")"
 NEW="$REL/$STAMP"
 OLD=""; [ -e "$BASE/current" ] && OLD="$(readlink -f "$BASE/current")"      # empty on a first installation
 WAS_CONNECTED=0
-[ $(( $(date +%s) - $(cat /run/solrex-link/alive 2>/dev/null || echo 0) )) -lt 30 ] && WAS_CONNECTED=1
+[ -f /run/solrex-link/alive ] && [ $(( $(cut -d. -f1 /proc/uptime) - $(cat /run/solrex-link/alive) )) -lt 30 ] && WAS_CONNECTED=1
 mkdir -p "$NEW"
 cp -R "$HERE/solrexlink" "$HERE/tools" "$HERE/systemd" "$HERE/config" "$HERE/tests" "$HERE/VERSION" "$HERE/install.sh" "$HERE/README.md" "$NEW/"
 find "$NEW" -name __pycache__ -type d -prune -exec rm -rf {} +

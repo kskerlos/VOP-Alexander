@@ -22,7 +22,8 @@ import threading
 import time
 
 from . import config
-from .agent import sign
+from . import clock
+from .agent import sign, sign_stamped
 from .tunnel import CHUNK, Link
 
 
@@ -38,38 +39,28 @@ def _size(n):
         n /= 1024.0
 
 
-def _span(seconds):
-    seconds = int(seconds)
-    d, h, m = seconds // 86400, seconds % 86400 // 3600, seconds % 3600 // 60
-    return "%dd %dh" % (d, h) if d else ("%dh %dm" % (h, m) if h else "%dm" % m)
-
-
 def render(vessel, status):
     if not status:
         return "%s: no status on the broker (the Link has never connected here)" % vessel
     if not status.get("online"):
         return "%s: OFFLINE (the vessel server's Link is not connected to the broker)" % vessel
-    age = time.time() - status.get("ts", 0)
-    clock = ""
-    if abs(age) > 120:                        # a live status is never that old: the two clocks differ
-        clock = "\n  CLOCK: the vessel server's clock is %s %s this computer's - set the time on the server" % (
-            _span(abs(age)), "ahead of" if age < 0 else "behind")
-        age = 0
     ssh, h = status.get("ssh", {}), status.get("health", {})
     if ssh.get("open"):
-        access = "OPEN" + (" until %s (by %s)" % (time.strftime("%H:%M %Z", time.localtime(ssh["until"])), ssh.get("granted_by") or "?")
-                           if ssh.get("until") else " (no grant required)")
+        access = "OPEN" + (" for another %s (by %s)" % (clock.span(ssh["left_s"]), ssh.get("granted_by") or "?")
+                           if ssh.get("left_s") is not None else " (no grant required)")
     else:
         access = "CLOSED on board"
-    lines = ["%s: ONLINE   Link %s, running %s%s%s" % (vessel, status.get("version", "?"),
-                                                    _span(max(0, status.get("ts", 0) - status.get("started", status.get("ts", 0)))),
-                                                    "" if clock else "   (status %d s old)" % age, clock),
+    gap = status.get("ts", 0) - time.time()
+    lines = ["%s: ONLINE   Link %s, running %s" % (vessel, status.get("version", "?"), clock.span(status.get("running_s", 0))),
+             "  vessel clock: %s UTC, %s" % (status.get("utc", "?").replace("T", " ").replace("Z", ""),
+                                             "same as this computer" if abs(gap) < 120 else
+                                             "%s %s this computer (nothing depends on it)" % (clock.span(gap), "ahead of" if gap > 0 else "behind")),
              "  remote SSH: %s, %d session(s)" % (access, len(ssh.get("sessions", [])))]
     for s in ssh.get("sessions", []):
-        lines.append("      %s since %s" % (s.get("user"), time.strftime("%H:%M", time.localtime(s.get("since", 0)))))
+        lines.append("      %s for %s" % (s.get("user"), clock.span(s.get("for_s", 0))))
     parts = []
     if "uptime_s" in h:
-        parts.append("up %s" % _span(h["uptime_s"]))
+        parts.append("up %s" % clock.span(h["uptime_s"]))
     if "load" in h:
         parts.append("load %s (%s cpu)" % (" ".join("%.2f" % x for x in h["load"]), h.get("cpus", "?")))
     if "cpu_percent" in h:
@@ -93,7 +84,7 @@ def render(vessel, status):
     if events:
         lines.append("  last events")
         for e in events[-8:]:
-            lines.append("    %s  %-12s %s: %s" % (time.strftime("%d %b %H:%M:%S", time.localtime(e.get("ts", 0))), e.get("watch", ""), e.get("event", ""), e.get("detail", "")))
+            lines.append("    %s  %-12s %s: %s" % (e.get("utc", "").replace("T", " ").replace("Z", " UTC"), e.get("watch", ""), e.get("event", ""), e.get("detail", "")))
     return "\n".join(lines)
 
 
@@ -120,8 +111,9 @@ def main():
     s = cfg["link"]
     user, key = s.get("user", "").strip().lower(), s.get("key", "").strip()
     rid = secrets.token_hex(8)
-    state = {"status": None, "reply": None, "offset": 0.0}
+    state = {"status": None, "reply": None, "offset": 0.0, "ticket": None}
     opened, got_status, got_reply, done = threading.Event(), threading.Event(), threading.Event(), threading.Event()
+    got_ticket = threading.Event()
     out = sys.stdout.buffer
 
     def deliver(data):
@@ -138,17 +130,19 @@ def main():
                 state["status"] = json.loads(payload.decode())
             except ValueError:
                 return
-            # Requests carry a time stamp that the vessel checks against ITS clock. A vessel server's clock
-            # can be hours off (no time source on board), so when it differs from this computer we stamp
-            # requests with the vessel's own time, taken from its live status.
-            if state["status"].get("online") and state["status"].get("ts"):
-                difference = state["status"]["ts"] - time.time()
-                state["offset"] = difference if abs(difference) > 30 else 0.0
+            if state["status"].get("online") and state["status"].get("ts"):       # only used for a vessel older than 0.4.0
+                state["offset"] = state["status"]["ts"] - time.time()
             got_status.set()
             if args.command == "watch":
                 print("\033[2J\033[H" + render(vessel, state["status"]), flush=True)
             if opened.is_set() and not state["status"].get("online"):
                 link.close("the vessel went offline", tell=False)
+        elif topic == "%s/ticket/%s" % (base, rid):
+            try:
+                state["ticket"] = json.loads(payload.decode()).get("ticket")
+            except ValueError:
+                return
+            got_ticket.set()
         elif topic == "%s/reply/%s" % (base, rid):
             try:
                 state["reply"] = json.loads(payload.decode())
@@ -185,15 +179,22 @@ def main():
         say("[link] user and key are missing in %s" % args.config)
         return 2
 
+    # Session clock: no machine's date and time is compared. We ask the vessel for a ticket (a random
+    # number, good for one request) and sign the request together with it.
     got_status.wait(4)
-    if state["offset"]:
-        say("note: the vessel clock is %s %s this computer's; using the vessel's time for the request"
-            % (_span(abs(state["offset"])), "ahead of" if state["offset"] > 0 else "behind"))
+    mqtt.subscribe("%s/ticket/%s" % (base, rid), qos=1, wait=10)
+    mqtt.publish(base + "/hello", json.dumps({"id": rid}), qos=1)
+    got_ticket.wait(6)
 
     def request(action, arg=""):
-        stamp, nonce = int(time.time() + state["offset"]), secrets.token_hex(12)
-        body = dict(user=user, id=rid, ts=stamp, nonce=nonce, action=action, arg=arg,
-                    mac=sign(key, vessel, user, rid, stamp, nonce, action, arg))
+        body = dict(user=user, id=rid, action=action, arg=arg)
+        if state["ticket"]:
+            body["ticket"] = state["ticket"]
+            body["client_utc"] = str(int(time.time()))          # only written into the vessel's log, never checked
+            body["mac"] = sign(key, vessel, user, rid, state["ticket"], action, arg, body["client_utc"])
+        else:                                                   # a vessel older than 0.4.0: stamp with the vessel's own time
+            stamp, nonce = int(time.time() + state["offset"]), secrets.token_hex(12)
+            body.update(ts=stamp, nonce=nonce, mac=sign_stamped(key, vessel, user, rid, stamp, nonce, action, arg))
         body["from"] = socket.gethostname()
         return json.dumps(body)
 

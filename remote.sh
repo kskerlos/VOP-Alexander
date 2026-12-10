@@ -74,7 +74,7 @@ print(s.get("host", "?"), s.get("port", "8883" if tls else "1883"), "yes" if tls
 PY
 )
 EOF2
-CONNECTED=no; [ $(( $(date +%s) - $(cat /run/solrex-link/alive 2>/dev/null || echo 0) )) -lt 30 ] && CONNECTED=yes
+CONNECTED=no; [ -f /run/solrex-link/alive ] && [ $(( $(cut -d. -f1 /proc/uptime) - $(cat /run/solrex-link/alive) )) -lt 30 ] && CONNECTED=yes
 
 cat <<TXT
 
