@@ -107,6 +107,8 @@ class Web:
                     except ValueError:
                         since = 0
                     self._send(200, stream.traffic.since(since) if stream else [])
+                elif url.path == "/api/clients":
+                    self._send(200, web.collector.clients.summary())
                 elif url.path == "/api/suggestions":
                     self._send(200, web.collector.streams.suggestions())
                 elif url.path == "/api/signals":
@@ -142,6 +144,17 @@ class Web:
                         return self._send(200, {"ok": True, "id": web.collector.broker_admin.put(body)})
                     elif self.path == "/api/login/delete":
                         web.collector.broker_admin.delete(str(body.get("name", "")))
+                    elif self.path == "/api/user":
+                        return self._send(200, {"ok": True, "id": web.collector.users.put_user(body)})
+                    elif self.path == "/api/user/delete":
+                        web.collector.users.delete_user(str(body.get("id", "")))
+                    elif self.path == "/api/level":
+                        return self._send(200, {"ok": True, "id": web.collector.users.put_level(body)})
+                    elif self.path == "/api/level/delete":
+                        web.collector.users.delete_level(body.get("number"))
+                    elif self.path == "/api/client/forget":
+                        if not web.collector.clients.forget(str(body.get("id", ""))):
+                            raise Invalid("this client is not in the list")
                     elif self.path == "/api/data":
                         return self._send(200, {"ok": True, "id": manager.put_data(body)})
                     elif self.path == "/api/data/delete":
@@ -166,7 +179,7 @@ class Web:
     def state(self):
         c = self.collector
         out = c.streams.summary()
-        out.update(onboard=c.broker_admin.summary(), ip=primary_ip(), token=self.token, vessel=c.key, version=__version__, utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        out.update(onboard=c.broker_admin.summary(), vop=c.users.summary(), ip=primary_ip(), token=self.token, vessel=c.key, version=__version__, utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                    running_s=int(time.monotonic() - c.streams.started))
         return out
 
@@ -202,6 +215,8 @@ table{width:100%;border-collapse:collapse;font-size:13.5px}th{font-size:11.5px;t
 td{padding:6px 10px;border-bottom:1px solid #1a2a3d;vertical-align:middle}td.k,td.v{font-family:var(--mono);font-size:12.5px}td.v{color:var(--ok)}.idt{font-family:var(--mono);font-size:12.5px;color:var(--accent)}
 .sig{margin-top:12px;border:1px solid var(--line);border-radius:10px;overflow:hidden}.sig .head{padding:8px 12px;background:#0d1826;border-bottom:1px solid var(--line);display:flex;gap:10px;align-items:center}.sig .body{max-height:320px;overflow:auto}
 .msg{min-height:20px;margin-top:10px;font-size:13.5px;color:var(--bad)}.hint{color:var(--dim);font-size:12.5px;margin-top:5px}.empty{color:var(--dim);padding:6px 0}.view{display:none}.view.on{display:block}
+.tabs{display:flex;gap:4px;margin:14px 0 10px;border-bottom:1px solid var(--line)}.tabs a{color:var(--dim);padding:8px 16px;text-decoration:none;border-bottom:2px solid transparent;margin-bottom:-1px}.tabs a.on{color:var(--text);border-bottom-color:var(--accent)}.tabs a b{font-family:var(--mono);font-weight:600;color:var(--dim);margin-left:6px}
+.sv{display:none}.sv.on{display:block}.cn{font-family:var(--mono);font-size:13px;font-weight:600;white-space:nowrap}#clients .idt{white-space:nowrap}.lv-ok{color:var(--ok)}.lv-warn{color:var(--warn)}.lv-bad{color:var(--bad)}tr.hist td{background:#0d1826;padding:8px 14px 10px 34px}.ev{font:12.5px/1.6 var(--mono);display:flex;gap:12px}.ev .t{color:#5d7390;flex:none}
 </style></head><body>
 <header><img src="logo.png" alt="SOLREX" class="logo"><h1><span id="title" style="color:var(--text);font-weight:650">Data streams</span> <span id="vessel"></span></h1><span class="tag" id="ver" style="text-transform:none"></span><span class="sub" id="clock"></span>
 <nav id="nav"></nav><span class="tag addr" id="addr" title="Address of this server and port of the platform"></span></header>
@@ -222,19 +237,43 @@ td{padding:6px 10px;border-bottom:1px solid #1a2a3d;vertical-align:middle}td.k,t
 <div class="hint">The collector reads every message of every stream and lists the data it finds. Give an ID to the ones you need; the rest can stay without.</div>
 </div>
 <div class="view" id="view-broker">
-<h2>On-board broker (this server) <span style="flex:1"></span><button class="s" id="addlogin">+ Login</button></h2>
-<div class="card"><div class="row"><span class="dot" id="obdot"></span><span class="name">Mosquitto</span><span class="sub" id="obinfo"></span><span class="nums" id="obnums"></span></div>
-<div class="sub" id="obapply" style="margin-top:4px"></div><div id="logins" style="margin-top:10px"></div></div>
+<h2>On-board broker (this server)</h2>
+<div class="card"><div class="row"><span class="dot" id="obdot"></span><span class="name">Mosquitto</span><span class="sub" id="obinfo"></span><span class="nums" id="obnums"></span></div></div>
+<div class="tabs"><a href="#broker" data-sv="broker-logins">Logins</a><a href="#broker-clients" data-sv="broker-clients">Clients<b id="clcount"></b></a></div>
+<div class="sv" id="sv-broker-logins">
+<h2 style="margin-top:14px">Logins <span style="flex:1"></span><button class="s" id="addlogin">+ Login</button></h2>
+<div class="card"><div class="sub" id="obapply"></div><div id="logins" style="margin-top:6px"></div></div>
 <div class="hint">The server's own MQTT broker: everything the collector gathers is published here, and the VOP stations read from it. A login lets one device or program connect; it can only publish to and read the topics you give it. Topics under <span class="idt" id="reserved"></span> belong to the server.</div>
+</div>
+<div class="sv" id="sv-broker-clients">
+<h2 style="margin-top:14px">Clients <span class="sub" id="clsum" style="text-transform:none;letter-spacing:0"></span><span style="flex:1"></span><label class="check" style="margin:0;text-transform:none;letter-spacing:0"><input type="checkbox" id="clonly"> only clients with trouble</label></h2>
+<div class="card" style="padding:6px 8px"><div id="clients"></div></div>
+<div class="sub" id="clrefused" style="margin:8px 2px"></div>
+<div class="hint">The name is the client ID each device or program gives itself when it connects. The list is read from the broker's own log, from the moment the collector runs: a client that was already connected shows up at its next connect or disconnect. "Lost" counts connections that ended without the client saying goodbye: silent past its keep-alive time, connection closed, network error, or pushed out by a second connection with the same name. Times are UTC.</div>
+</div>
+</div>
+<div class="view" id="view-users">
+<div class="tabs" style="margin-top:0"><a href="#users" data-sv="users-users">Users<b id="ucount"></b></a><a href="#users-levels" data-sv="users-levels">Levels<b id="lcount"></b></a></div>
+<div class="sv" id="sv-users-users">
+<h2 style="margin-top:14px">VOP users <span style="flex:1"></span><button class="s" id="adduser">+ User</button></h2>
+<div class="card" style="padding:6px 8px"><div id="users"></div></div>
+<div class="hint">The people who use the VOP on this vessel. Each has a full name, a position and one level. The list is kept on this server and published for the VOP stations on <span class="idt" id="utopic"></span>.</div>
+</div>
+<div class="sv" id="sv-users-levels">
+<h2 style="margin-top:14px">Access levels <span style="flex:1"></span><button class="s" id="addlevel">+ Level</button></h2>
+<div class="card" style="padding:6px 8px"><div id="levels"></div></div>
+<div class="hint">The lower the number, the greater the access. Levels 0, 1 and 2 are fixed and cannot be changed. Your own levels take the numbers 3 to 99.</div>
+</div>
 </div>
 </main>
 <dialog id="dlg"><form method="dialog" id="form"></form></dialog>
 <script>
 const $=s=>document.querySelector(s),esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 let token="",state=null,open={},built="",sig={};
-const VIEWS={streams:"Data streams",ids:"Data IDs",broker:"Broker"};
+const VIEWS={streams:"Data streams",ids:"Data IDs",broker:"Broker",users:"Users"},SUBS={broker:["logins","clients"],users:["users","levels"]};
 $("#nav").innerHTML=(location.pathname.startsWith("/streams")?'<a href="/">Overview</a><a href="/#mqtt">MQTT settings</a><a href="/#trace">Trace</a>':"")+Object.entries(VIEWS).map(([k,t])=>`<a href="#${k}" data-v="${k}">${t}</a>`).join("");
-function show(){const v=VIEWS[location.hash.slice(1)]?location.hash.slice(1):"streams";document.querySelectorAll(".view").forEach(e=>e.classList.toggle("on",e.id=="view-"+v));
+function show(){const h=location.hash.slice(1),v=VIEWS[h.split("-")[0]]?h.split("-")[0]:"streams",sv=SUBS[v]?v+"-"+(SUBS[v].includes(h.split("-")[1])?h.split("-")[1]:SUBS[v][0]):"";
+ document.querySelectorAll(".sv").forEach(e=>e.classList.toggle("on",e.id=="sv-"+sv));document.querySelectorAll(".tabs a").forEach(a=>a.classList.toggle("on",a.dataset.sv==sv));if(v=="broker")clients();document.querySelectorAll(".view").forEach(e=>e.classList.toggle("on",e.id=="view-"+v));
  document.querySelectorAll("#nav a[data-v]").forEach(a=>a.classList.toggle("on",a.dataset.v==v));$("#title").textContent=VIEWS[v];document.title="SOLREX "+VIEWS[v].toLowerCase();if(v=="ids")suggestions()}
 window.addEventListener("hashchange",show);show();
 const span=s=>{s=Math.max(0,Math.floor(s));const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return d?`${d}d ${h}h`:h?`${h}h ${m}m`:m?`${m}m`:`${s}s`};
@@ -260,13 +299,13 @@ function draw(){const s=state,key=JSON.stringify(s.streams.map(x=>[x.id,x.name,x
  for(const x of s.streams){const c=$("#s-"+CSS.escape(x.id));if(!c)continue;c.querySelector(".dot").className="dot "+dot(x);c.querySelector(".tg").textContent=x.target;c.querySelector(".nums").innerHTML=numbers(x);
   const st=c.querySelector(".st");st.textContent=x.state+(x.detail?" · "+x.detail:"");st.className="sub st"+(x.state=="error"?" err":"");const e=c.querySelector(".en");if(e)e.textContent=x.enabled?"Switch off":"Switch on";
   c.querySelector(".mon").classList.toggle("on",!!open[x.id]);const d=c.querySelector(".dat");d.classList.toggle("on",!!sig[x.id]);d.textContent=`Data ${x.signals}`+(x.ids?` · ${x.ids} ID${x.ids>1?"s":""}`:"")}
- drawData();drawOnboard();
+ drawData();drawOnboard();drawUsers();
  for(const b of s.brokers){const c=$("#b-"+CSS.escape(b.id));if(!c)continue;c.querySelector(".dot").className="dot "+(b.connected?"ok":"bad");c.querySelector(".tg").textContent=b.target+(b.settings.username?" · user "+b.settings.username:"");c.querySelector(".st").textContent=b.connected?"":(b.error||"not connected")}}
 function drawOnboard(){const o=state.onboard,g=o.figures||{};$("#obdot").className="dot "+(o.connected?"ok":"bad");
  $("#obinfo").innerHTML=o.connected?`running · port ${o.port}${g.version?" · "+esc(g.version.replace("mosquitto version ","version ")):""}${g.uptime?" · up "+span(parseInt(g.uptime)):""}`:`<span class="err">not reachable${o.error?": "+esc(o.error):""}</span>`;
  $("#obnums").innerHTML=g.clients!=null?`<span>clients <b>${esc(g.clients)}</b></span><span>in <b>${Math.round(g.in_per_min||0)}</b>/min</span><span>out <b>${Math.round(g.out_per_min||0)}</b>/min</span><span>kept <b>${esc(g.retained??"–")}</b></span>`:"";
  const a=o.apply;$("#obapply").innerHTML=a.state=="waiting"?'<span class="info">Saved. Waiting for the server to apply it to the broker…</span>':a.state=="refused"?`<span class="err">The server did not apply the logins: ${esc(a.text)}</span>`:(o.logins.length?`Logins applied to the broker${a.utc?" at "+esc(a.utc.replace("T"," ").replace("Z"," UTC")):""}.`:"");
- $("#reserved").textContent=state.vessel+"/nav, /nmea, /modbus, /ext, /data, /collector";
+ $("#reserved").textContent=state.vessel+"/nav, /nmea, /modbus, /ext, /data, /vop, /collector";
  $("#logins").innerHTML="<table><tr><th>Login</th><th>May publish to</th><th>May read</th><th>Note</th><th></th></tr>"+o.system.map(l=>`<tr><td class="idt">${esc(l.name)}</td><td class="k">${l.name=="collector"?esc(state.vessel)+"/#":"–"}</td><td class="k">${l.name=="collector"?"#":esc(state.vessel)+"/#"}</td><td class="sub">${esc(l.note)}</td><td class="sub" style="text-align:right">system</td></tr>`).join("")+
   o.logins.map(l=>`<tr><td class="idt">${esc(l.name)}</td><td class="k">${l.publish.map(esc).join("<br>")||"–"}</td><td class="k">${l.read.map(esc).join("<br>")||"–"}</td><td class="sub">${esc(l.note)}</td><td style="text-align:right;white-space:nowrap"><button class="s" data-le="${esc(l.name)}">Edit</button> <button class="s d" data-ld="${esc(l.name)}">Remove</button></td></tr>`).join("")+"</table>";
  document.querySelectorAll("[data-le]").forEach(b=>b.onclick=()=>loginForm(state.onboard.logins.find(l=>l.name==b.dataset.le)));
@@ -276,6 +315,32 @@ function loginForm(l){const v=l||{publish:[],read:[]};dialog(l?"Edit login":"New
  `<label>May publish to, one topic per line</label><textarea name="publish" style="min-height:70px" placeholder="devices/tank-system/#">${esc(v.publish.join("\n"))}</textarea><label>May read, one topic per line (can be empty)</label><textarea name="read" style="min-height:50px">${esc(v.read.join("\n"))}</textarea>`+f("Note (optional)","note",v.note),
  x=>post("api/login",{...x,old_name:l?l.name:""}))}
 $("#addlogin").onclick=()=>loginForm(null);
+function drawUsers(){const u=state.vop.users,l=state.vop.levels;$("#ucount").textContent=u.length||"";$("#lcount").textContent=l.length;$("#utopic").textContent=state.vessel+"/vop/users";
+ $("#users").innerHTML=u.length?"<table><tr><th>Full name</th><th>Position</th><th>Level</th><th></th></tr>"+u.map(x=>`<tr><td style="font-weight:600">${esc(x.name)}</td><td>${esc(x.position)}</td><td><span class="idt">${x.level}</span> · ${esc(x.level_name)}</td><td style="text-align:right;white-space:nowrap"><button class="s" data-ue="${esc(x.id)}">Edit</button> <button class="s d" data-ud="${esc(x.id)}">Remove</button></td></tr>`).join("")+"</table>":'<div class="empty" style="padding:8px 10px">No users yet. Add the first one with + User.</div>';
+ $("#levels").innerHTML="<table><tr><th>Number</th><th>Name</th><th>Users</th><th></th></tr>"+l.map(x=>`<tr><td class="idt">${x.number}</td><td style="font-weight:600">${esc(x.name)}</td><td class="k">${x.users}</td><td style="text-align:right;white-space:nowrap">${x.fixed?'<span class="sub">fixed</span>':`<button class="s" data-ve="${x.number}">Edit</button> <button class="s d" data-vd="${x.number}">Remove</button>`}</td></tr>`).join("")+"</table>";
+ document.querySelectorAll("[data-ue]").forEach(b=>b.onclick=()=>userForm(state.vop.users.find(x=>x.id==b.dataset.ue)));
+ document.querySelectorAll("[data-ud]").forEach(b=>b.onclick=async()=>{const x=state.vop.users.find(y=>y.id==b.dataset.ud);if(confirm("Remove the user "+x.name+"?")){await post("api/user/delete",{id:x.id});tick()}});
+ document.querySelectorAll("[data-ve]").forEach(b=>b.onclick=()=>levelForm(state.vop.levels.find(x=>x.number==b.dataset.ve)));
+ document.querySelectorAll("[data-vd]").forEach(b=>b.onclick=async()=>{const r=await post("api/level/delete",{number:+b.dataset.vd});if(!r.ok)alert(r.text);tick()})}
+function userForm(u){const v=u||{};dialog(u?"Edit user":"New VOP user","A person who uses the VOP on this vessel.",f("Full name","name",v.name)+f("Position","position",v.position,"text",'placeholder="Chief Engineer"')+
+ `<label>Level</label><select name="level">${u?"":'<option value="">choose…</option>'}${state.vop.levels.map(l=>`<option value="${l.number}" ${v.level===l.number?"selected":""}>${l.number} · ${esc(l.name)}</option>`).join("")}</select><div class="hint">The lower the number, the greater the access.</div>`,x=>post("api/user",{...x,id:u?u.id:""}))}
+function levelForm(l){const v=l||{};dialog(l?"Edit level":"New level","The lower the number, the greater the access. 0, 1 and 2 are taken by the fixed levels.",`<div class="two">${f("Number (3 to 99)","number",v.number,"number",'min="3" max="99"')}<div style="flex:3">${f("Name","name",v.name,"text",'placeholder="Captain"')}</div></div>`,x=>post("api/level",{...x,old_number:l?l.number:""}))}
+$("#adduser").onclick=()=>userForm(null);$("#addlevel").onclick=()=>levelForm(null);
+let clopen={},cllist=null;const when=t=>t?t.replace("T"," ").replace("Z",""):"–";
+async function clients(){if(!location.hash.startsWith("#broker"))return;let r;try{r=await(await fetch("api/clients")).json()}catch(e){return}cllist=r;drawClients()}
+function drawClients(){const r=cllist;if(!r)return;const all=r.list,on=all.filter(c=>c.connected).length,trouble=all.filter(c=>c.level=="bad"||c.level=="warn"),list=$("#clonly").checked?trouble:all;
+ $("#clcount").textContent=all.length?on+"/"+all.length:"";$("#clsum").textContent=all.length?`${on} connected of ${all.length} known${trouble.length?" · "+trouble.length+" with trouble":""}`:"";
+ $("#clients").innerHTML=list.length?"<table><tr><th></th><th>Client name</th><th>Login</th><th>Address</th><th>State</th><th>First seen</th><th>Connections</th><th>Lost</th><th>Staying connected</th><th></th></tr>"+list.map(c=>{const e=c.ends||{};
+  return `<tr><td style="width:14px;padding-right:0"><span class="dot ${c.connected?c.level||"ok":c.level}"></span></td><td class="cn">${esc(c.id)}</td><td class="idt">${esc(c.login||"–")}</td><td class="k">${esc(c.address||"–")}</td>
+  <td>${c.connected?`connected${c.session_s!=null?" for "+span(c.session_s):""}`:c.unconfirmed?'<span class="sub">unknown</span>':`<span class="sub">offline since ${esc(when(c.last_end))}</span>`}</td>
+  <td class="sub" style="white-space:nowrap">${esc(when(c.first_seen))}</td><td class="k">${c.connects}${c.connects_hour>1?` <span class="sub">(${c.connects_hour} in the last hour)</span>`:""}</td>
+  <td class="k" title="silent ${e.timeout||0} · closed ${e.closed||0} · network ${e.socket||0} · pushed out ${e.takeover||0} · protocol ${e.error||0}">${c.lost}${c.lost_hour?` <span class="lv-${c.level}">(${c.lost_hour} in the last hour)</span>`:""}</td>
+  <td class="${c.level?"lv-"+c.level:"sub"}">${esc(c.verdict)}</td><td style="text-align:right;white-space:nowrap"><button class="s ${clopen[c.id]?"on":""}" data-ch="${esc(c.id)}">History</button>${c.connected?"":` <button class="s d" data-cf="${esc(c.id)}">Forget</button>`}</td></tr>`+
+  (clopen[c.id]?`<tr class="hist"><td colspan="10"><div class="sub" style="margin-bottom:6px">MQTT ${esc(c.protocol||"?")} · keep-alive ${c.keepalive?c.keepalive+" s":"off"} · last connect ${esc(when(c.last_connect))} · longest connection ${span(c.longest_s||0)}${c.shortest_s!=null?" · shortest "+span(c.shortest_s):""} · ended: goodbye ${e.clean||0}, silent ${e.timeout||0}, closed ${e.closed||0}, network ${e.socket||0}, pushed out ${e.takeover||0}, protocol ${e.error||0}</div>${c.events.map(v=>`<div class="ev"><span class="t">${esc(when(v.utc))}</span><span class="${v.kind=="connect"?"lv-ok":v.kind=="clean"?"sub":"lv-warn"}">${esc(v.text)}</span></div>`).join("")||'<div class="sub">nothing recorded yet</div>'}</td></tr>`:"")}).join("")+"</table>":`<div class="empty" style="padding:8px 10px">${all.length?"No client has trouble staying connected.":r.log_lines?"No client seen yet.":"No client seen yet. The broker has not sent a log line since the collector started: clients appear here when they connect."}</div>`;
+ const x=r.refused||{};$("#clrefused").innerHTML=x.count?`<span class="lv-warn">Refused sign-ins (wrong login or password): ${x.count}</span> · last ${esc(when(x.utc))} UTC${x.address?" · probably from "+esc(x.address):""}`:"";
+ document.querySelectorAll("[data-ch]").forEach(b=>b.onclick=()=>{clopen[b.dataset.ch]?delete clopen[b.dataset.ch]:clopen[b.dataset.ch]=true;drawClients()});
+ document.querySelectorAll("[data-cf]").forEach(b=>b.onclick=async()=>{if(confirm("Forget the client "+b.dataset.cf+"? Its history is removed; it comes back as new when it connects again.")){await post("api/client/forget",{id:b.dataset.cf});clients()}})}
+$("#clonly").onchange=drawClients;
 const val=v=>v===null||v===undefined?"–":typeof v=="number"?(Number.isInteger(v)?v:+v.toFixed(5)):String(v);
 function drawData(){const d=state.data||[];$("#dataprefix").textContent=state.vessel+"/data/…";
  $("#data").innerHTML=d.length?"<table><tr><th>ID</th><th>Name</th><th>From stream</th><th>Key in the stream</th><th>Value</th><th>Last</th><th></th></tr>"+d.map(p=>`<tr><td class="idt">${esc(p.id)}</td><td>${esc(p.name)}</td><td>${esc(p.stream_name??p.stream+" (missing)")}</td><td class="k">${esc(p.key)}</td><td class="v">${esc(val(p.value))} ${esc(p.unit)}</td><td class="sub">${p.age_s==null?"never":p.age_s<100?p.age_s.toFixed(1)+" s ago":span(p.age_s)+" ago"}</td><td style="text-align:right;white-space:nowrap"><button class="s" data-de="${esc(p.id)}">Edit</button> <button class="s d" data-dd="${esc(p.id)}">Remove</button></td></tr>`).join("")+"</table>":'<div class="empty" style="padding:8px 10px">No data IDs yet.</div>';
@@ -333,6 +398,6 @@ function brokerForm(b){const s=b?b.settings:{};dialog(b?"Edit broker":"New broke
 document.querySelectorAll("[data-add]").forEach(b=>b.onclick=()=>streamForm(null,b.dataset.add));$("#addbroker").onclick=()=>brokerForm(null);
 async function tick(){try{state=await(await fetch("api/state")).json();token=state.token;$("#vessel").textContent="· "+state.vessel;$("#ver").textContent="collector "+state.version;$("#clock").textContent=state.utc.replace("T"," ").replace("Z","")+" UTC";$("#addr").textContent=(state.ip||location.hostname)+" : "+(location.port||"80");draw()}
  catch(e){$("#clock").innerHTML='<span class="err">no answer from the collector</span>'}}
-tick();setInterval(tick,2000);setInterval(traffic,700);setInterval(signals,2000);setInterval(suggestions,3000);
+tick();setInterval(tick,2000);setInterval(traffic,700);setInterval(signals,2000);setInterval(suggestions,3000);setInterval(clients,3000);
 </script></body></html>
 """

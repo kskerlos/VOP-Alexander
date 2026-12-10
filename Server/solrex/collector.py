@@ -26,6 +26,8 @@ import time
 
 from . import __version__, config, nmea
 from .broker_admin import BrokerAdmin
+from .clients import Clients
+from .users import Users
 from .streams import Manager
 from .web import Web
 
@@ -297,6 +299,8 @@ class Collector:
         self.streams = Manager(self, str(get("streams_file", "")).strip())
         streams_file = str(get("streams_file", "")).strip()
         self.broker_admin = BrokerAdmin(self, str(get("broker_file", os.path.join(os.path.dirname(streams_file), "broker.json") if streams_file else "")).strip())
+        self.users = Users(self, str(get("users_file", os.path.join(os.path.dirname(streams_file), "users.json") if streams_file else "")).strip())
+        self.clients = Clients(self, str(get("clients_file", os.path.join(os.path.dirname(streams_file), "broker-clients.json") if streams_file else "")).strip())
         self.web = None
         web = cfg["web"] if cfg.has_section("web") else None
         if web is None or web.getboolean("enabled", fallback=True):
@@ -311,6 +315,8 @@ class Collector:
 
     def _on_connect(self, _client):
         self._republish = True    # the broker may have been restarted: send every retained value again
+        self.clients.own(self.mqtt.client_id, self.mqtt.username or "")
+        self.users.dirty = True
 
     # called from the source threads
     def on_line(self, source, line):
@@ -421,12 +427,15 @@ class Collector:
         last_status = 0
         while not self.stop.wait(self.interval):
             self.publish_state()
+            self.users.publish()
             if time.monotonic() - last_status >= 5:
                 last_status = time.monotonic()
                 self.publish_status()
+                self.clients.save()
                 if self.rawlog:
                     self.rawlog.flush()
         self.streams.stop()
+        self.clients.save(now=True)
         for s in self.sources:
             s.halt()
         if self.rawlog:

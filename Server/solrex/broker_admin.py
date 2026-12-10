@@ -17,7 +17,7 @@ from .streams import Invalid
 log = logging.getLogger("broker")
 SYSTEM = (("collector", "the collector: writes the vessel's data"), ("vop", "the VOP stations: read only"),
           ("link", "SOLREX Link: read only"))
-RESERVED = ("nav", "nmea", "modbus", "ext", "collector", "data", "link")
+RESERVED = ("nav", "nmea", "modbus", "ext", "collector", "data", "link", "vop")
 NAME = re.compile(r"^[a-z0-9][a-z0-9_\-]{1,31}$")
 FIGURES = {"$SYS/broker/version": "version", "$SYS/broker/uptime": "uptime", "$SYS/broker/clients/connected": "clients",
            "$SYS/broker/load/messages/received/1min": "in_per_min", "$SYS/broker/load/messages/sent/1min": "out_per_min",
@@ -49,6 +49,8 @@ class BrokerAdmin:
                 log.error("cannot read %s: %s", path, error)
 
     def on_sys(self, topic, payload):
+        if topic.startswith("$SYS/broker/log/"):
+            return self.collector.clients.on_log(payload)
         name = FIGURES.get(topic)
         if name:
             self.figures[name] = payload.decode("utf-8", "replace").strip()[:60]

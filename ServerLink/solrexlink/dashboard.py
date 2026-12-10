@@ -294,7 +294,7 @@ button.b{background:#1b2c42;border:1px solid var(--line);color:var(--text);paddi
 .chip{cursor:pointer;user-select:none}.chip.off{opacity:.35}.wrap{overflow-x:auto}.note{color:var(--dim);font-size:12.5px;margin-top:10px}
 </style></head><body>
 <header><img src="/logo.png" alt="SOLREX" class="logo"><h1>Link <span id="vessel"></span></h1><span class="tag" id="ver"></span><span class="sub" id="clock" style="margin:0"></span>
-<nav><button data-tab="overview" class="on">Overview</button><button data-tab="mqtt">MQTT settings</button><button data-tab="trace">Trace</button><span id="streamstab"><a href="/streams/#streams">Data streams</a><a href="/streams/#ids">Data IDs</a><a href="/streams/#broker">Broker</a></span></nav><span class="tag addr" id="addr" title="Address of this server and port of the platform"></span></header>
+<nav><button data-tab="overview" class="on">Overview</button><button data-tab="mqtt">MQTT settings</button><button data-tab="trace">Trace</button><span id="streamstab"><a href="/streams/#streams">Data streams</a><a href="/streams/#ids">Data IDs</a><a href="/streams/#broker">Broker</a><a href="/streams/#users">Users</a></span></nav><span class="tag addr" id="addr" title="Address of this server and port of the platform"></span></header>
 <main>
 <section id="overview" class="on">
  <div class="grid" id="cards"></div>

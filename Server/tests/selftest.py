@@ -344,6 +344,59 @@ for topic, text in (("$SYS/broker/version", "mosquitto version 2.0.18"), ("$SYS/
 check("the on-board broker's own figures are shown", wait(lambda: http("/api/state")[1]["onboard"]["figures"].get("clients") == "7"
                                                          and http("/api/state")[1]["onboard"]["connected"], 6), str(http("/api/state")[1]["onboard"]))
 check("the page tells the server's address", "ip" in http("/api/state")[1])
+
+# --- the on-board broker: its clients, read from the broker's own log
+def blog(text):
+    watcher.publish("$SYS/broker/log/N", text)
+
+
+def clients():
+    return {c["id"]: c for c in http("/api/clients")[1]["list"]}
+
+
+check("the collector lists itself as a client of the on-board broker", wait(lambda: clients().get("solrex-collector-testship", {}).get("connected") is True, 5), str(clients()))
+blog("New connection from 10.100.104.31:50112 on port 1883.")
+blog("New client connected from 10.100.104.31:50112 as vop-bridge-1 (p2, c1, k60, u'vop').")
+blog("1765400000: New client connected from 10.100.104.77:41000 as tank-plc (p5, c0, k15, u'tank-system').")
+check("a client is listed by its name, with login, address and first seen", wait(lambda: clients().get("vop-bridge-1", {}).get("connected") is True, 5)
+      and clients()["vop-bridge-1"]["login"] == "vop" and clients()["vop-bridge-1"]["address"] == "10.100.104.31" and clients()["vop-bridge-1"]["first_seen"].endswith("Z")
+      and clients()["tank-plc"]["keepalive"] == 15 and clients()["tank-plc"]["protocol"] == "5", str(clients()))
+check("a client that stays connected is called stable", clients()["vop-bridge-1"]["verdict"] == "stable" and clients()["vop-bridge-1"]["level"] == "ok")
+first = clients()["tank-plc"]["first_seen"]
+for _ in range(3):
+    blog("Client tank-plc has exceeded timeout, disconnecting.")
+    blog("New client connected from 10.100.104.77:41001 as tank-plc (p5, c0, k15, u'tank-system').")
+tank = (wait(lambda: clients()["tank-plc"]["connects"] == 4, 5), clients()["tank-plc"])[1]
+check("a client that keeps dropping is marked unstable, with the reason", tank["level"] == "bad" and tank["lost"] == 3 and tank["lost_hour"] == 3 and tank["ends"] == {"timeout": 3}
+      and "unstable" in tank["verdict"] and "keep-alive" in tank["verdict"] and tank["connected"] and tank["first_seen"] == first, str(tank))
+check("...and its history says what happened, newest first", tank["events"][0]["kind"] == "connect" and tank["events"][1]["kind"] == "timeout" and len(tank["events"]) == 7, str(tank["events"]))
+blog("Client vop-bridge-1 disconnected.")
+check("a goodbye is not counted as lost", wait(lambda: clients()["vop-bridge-1"]["connected"] is False, 5) and clients()["vop-bridge-1"]["lost"] == 0
+      and clients()["vop-bridge-1"]["verdict"] == "disconnected" and clients()["vop-bridge-1"]["last_end"].endswith("Z"), str(clients()["vop-bridge-1"]))
+blog("New client connected from 10.100.104.40:5000 as chiller (p2, c1, k60, u'vop').")
+blog("Client chiller already connected, closing old connection.")
+blog("New client connected from 10.100.104.41:5000 as chiller (p2, c1, k60, u'vop').")
+check("two devices with one name are pointed out", wait(lambda: clients().get("chiller", {}).get("ends", {}).get("takeover") == 1, 5)
+      and "two devices" in clients()["chiller"]["verdict"] and clients()["chiller"]["connected"] and clients()["chiller"]["address"] == "10.100.104.41", str(clients().get("chiller")))
+blog("New connection from 10.100.104.99:6000 on port 1883.")
+blog("Client <unknown> disconnected, not authorised.")
+blog("New connection from 127.0.0.1:6001 on port 1883.")
+blog("Client <unknown> closed its connection.")
+blog("Socket error on client pump-7, disconnecting.")
+check("refused sign-ins are counted with the address; nameless port checks are not listed",
+      wait(lambda: http("/api/clients")[1]["refused"]["count"] == 1, 5) and http("/api/clients")[1]["refused"]["address"] == "10.100.104.99" and "<unknown>" not in clients())
+check("a client first seen while leaving is listed too", clients().get("pump-7", {}).get("ends") == {"socket": 1} and clients()["pump-7"]["verdict"].startswith("lost"), str(clients().get("pump-7")))
+check("a connected client cannot be forgotten by mistake from the page's button, an offline one can",
+      http("/api/client/forget", {"id": "pump-7"}, token=token)[1].get("ok") and "pump-7" not in clients() and http("/api/client/forget", {"id": "nobody"}, token=token)[1].get("ok") is False)
+collector.clients.save(now=True)
+kept = json.load(open(os.path.join(tmp, "streams", "broker-clients.json")))
+check("the client list is kept on disk (first seen survives a restart)", {c["id"] for c in kept["clients"]} >= {"tank-plc", "vop-bridge-1", "chiller"}
+      and oct(os.stat(os.path.join(tmp, "streams", "broker-clients.json")).st_mode & 0o777) == "0o600")
+from solrex.clients import Clients  # noqa: E402
+again = Clients(None, os.path.join(tmp, "streams", "broker-clients.json")).summary()["list"]
+again = {c["id"]: c for c in again}
+check("...after a restart a client is not claimed to be connected until the broker says so",
+      again["tank-plc"]["first_seen"] == first and again["tank-plc"]["connected"] is False and again["tank-plc"]["unconfirmed"] and again["tank-plc"]["connects"] == 4, str(again["tank-plc"]))
 code, answer = http("/api/login", {"name": "tank-system", "password": "tank-pass-1", "publish": "devices/tank-system/#", "read": "", "note": "Tank PLC gateway"}, token=token)
 check("a login for a device is made on the page", answer.get("ok"), str(answer))
 text = lambda path, **b: http(path, b, token=token)[1].get("text", "")      # noqa: E731
@@ -387,6 +440,50 @@ check("the root service checks again by itself and refuses a list it does not ac
 json.dump(wanted, open(broker_file, "w"))
 http("/api/login/delete", {"name": "tank-system"}, token=token)
 check("a login can be removed", http("/api/state")[1]["onboard"]["logins"] == [] and json.load(open(broker_file))["logins"] == [])
+
+# --- VOP users and levels
+def vop():
+    return http("/api/state")[1]["vop"]
+
+
+check("levels 0, 1 and 2 are there from the start: SolrexCorp, Developer, Admin", [(l["number"], l["name"], l["fixed"]) for l in vop()["levels"]]
+      == [(0, "SolrexCorp", True), (1, "Developer", True), (2, "Admin", True)], str(vop()["levels"]))
+check("the fixed levels cannot be changed, replaced or removed",
+      all("fixed" in http(path, body, token=token)[1].get("text", "") for path, body in (
+          ("/api/level", {"number": 2, "name": "Boss", "old_number": 2}), ("/api/level", {"number": 1, "name": "Other"}),
+          ("/api/level", {"number": 7, "name": "Moved", "old_number": 0}), ("/api/level/delete", {"number": 0})))
+      and [l["name"] for l in vop()["levels"]] == ["SolrexCorp", "Developer", "Admin"])
+check("a level of your own is made with a number and a name", http("/api/level", {"number": "5", "name": "Captain"}, token=token)[1].get("ok")
+      and http("/api/level", {"number": 8, "name": "Crew"}, token=token)[1].get("ok") and [l["number"] for l in vop()["levels"]] == [0, 1, 2, 5, 8])
+check("a taken number, a taken name or a number outside 3 to 99 is refused with the reason",
+      "already exists" in http("/api/level", {"number": 5, "name": "Master"}, token=token)[1].get("text", "")
+      and "already exists" in http("/api/level", {"number": 6, "name": "captain"}, token=token)[1].get("text", "")
+      and "3 to 99" in http("/api/level", {"number": 100, "name": "Guest"}, token=token)[1].get("text", "")
+      and "3 to 99" in http("/api/level", {"number": "x", "name": "Guest"}, token=token)[1].get("text", ""))
+code, answer = http("/api/user", {"name": "  Konstantinos   Kerlos ", "position": "ETO", "level": "1"}, token=token)
+uid = answer.get("id")
+http("/api/user", {"name": "Maria Papas", "position": "Captain", "level": 5}, token=token)
+check("a user is made with full name, position and a level from the list", answer.get("ok") and [(u["name"], u["position"], u["level"], u["level_name"]) for u in vop()["users"]]
+      == [("Konstantinos Kerlos", "ETO", 1, "Developer"), ("Maria Papas", "Captain", 5, "Captain")], str(vop()["users"]))
+check("a user without name or position, with a level that is not in the list, or entered twice is refused",
+      "full name" in http("/api/user", {"name": " ", "position": "x", "level": 2}, token=token)[1].get("text", "")
+      and "position" in http("/api/user", {"name": "A B", "position": "", "level": 2}, token=token)[1].get("text", "")
+      and "level" in http("/api/user", {"name": "A B", "position": "x", "level": 4}, token=token)[1].get("text", "")
+      and "level" in http("/api/user", {"name": "A B", "position": "x", "level": ""}, token=token)[1].get("text", "")
+      and "already exists" in http("/api/user", {"name": "maria papas", "position": "x", "level": 2}, token=token)[1].get("text", ""))
+check("the lists are published for the VOP stations, kept on the broker", wait(lambda: [u.get("name") for u in (js("testship/vop/users") or [])] == ["Konstantinos Kerlos", "Maria Papas"]
+      and [l["number"] for l in js("testship/vop/levels")] == [0, 1, 2, 5, 8], 5), str(seen.get("testship/vop/users")))
+check("a level that users still have cannot be removed", "Maria Papas" in http("/api/level/delete", {"number": 5}, token=token)[1].get("text", ""))
+http("/api/level", {"number": 4, "name": "Master", "old_number": 5}, token=token)
+check("renumbering a level takes its users along", [(u["name"], u["level"], u["level_name"]) for u in vop()["users"]][1] == ("Maria Papas", 4, "Master") and [l["users"] for l in vop()["levels"]] == [0, 1, 0, 1, 0])
+http("/api/user", {"id": uid, "name": "Konstantinos Kerlos", "position": "ETO", "level": 0}, token=token)
+http("/api/level/delete", {"number": 8}, token=token)
+http("/api/user/delete", {"id": [u["id"] for u in vop()["users"] if u["name"] == "Maria Papas"][0]}, token=token)
+check("users and levels can be changed and removed; the broker follows", [(u["name"], u["level"]) for u in vop()["users"]] == [("Konstantinos Kerlos", 0)]
+      and wait(lambda: [u["level"] for u in js("testship/vop/users")] == [0] and [l["number"] for l in js("testship/vop/levels")] == [0, 1, 2, 4], 5))
+users_file = os.path.join(tmp, "streams", "users.json")
+check("they are kept on disk (file only readable by the collector)", json.load(open(users_file))["users"][0]["name"] == "Konstantinos Kerlos" and oct(os.stat(users_file).st_mode & 0o777) == "0o600")
+check("a device login may not publish into the users' topics", "belong to the server" in http("/api/login", {"name": "rogue", "password": "12345678", "publish": "testship/vop/#"}, token=token)[1].get("text", ""))
 
 saved_path = os.path.join(tmp, "streams", "streams.json")
 saved = json.load(open(saved_path))

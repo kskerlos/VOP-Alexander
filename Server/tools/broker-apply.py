@@ -28,7 +28,7 @@ PASSWD = E("SOLREX_BROKER_PASSWD", "/etc/mosquitto/solrex.passwd")
 ACL = E("SOLREX_BROKER_ACL", "/etc/mosquitto/solrex.acl")
 VCONF = E("SOLREX_VESSEL_CONF", "/etc/solrex/vessel.ini")
 SYSTEM = ("collector", "vop", "link")
-RESERVED = ("nav", "nmea", "modbus", "ext", "collector", "data", "link")      # under <vessel>/: only the server writes these
+RESERVED = ("nav", "nmea", "modbus", "ext", "collector", "data", "link", "vop")      # under <vessel>/: only the server writes these
 NAME = re.compile(r"^[a-z0-9][a-z0-9_\-]{1,31}$")
 
 

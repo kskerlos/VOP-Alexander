@@ -350,7 +350,7 @@ class BrokerLink:
             self.manager.collector.broker_admin.on_sys(topic, payload)
             return
         key = self.manager.collector.key
-        mine = self.fixed and topic.startswith(tuple("%s/%s/" % (key, part) for part in ("nav", "nmea", "modbus", "ext", "collector", "data")))
+        mine = self.fixed and topic.startswith(tuple("%s/%s/" % (key, part) for part in ("nav", "nmea", "modbus", "ext", "collector", "data", "vop")))
         for stream in list(self.streams):
             if any(topic_matches(pattern, topic) for pattern in stream.topics()):
                 if mine:

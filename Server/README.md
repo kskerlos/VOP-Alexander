@@ -1,6 +1,6 @@
 # ALEXANDER – vessel server (SOLREX)
 
-Version 0.5.1 · 10 December 2026
+Version 0.6.0 · 10 December 2026
 
 The Linux server on board is the place where all data and data streams of the vessel come
 together. This folder is everything that runs on it. Python 3 only, nothing to install from
@@ -168,3 +168,28 @@ python3 -m solrex.collector --config config/alexander.ini
 
 - NMEA 2000, AIS decoding (AIS sentences are passed on raw), Modbus RTU (serial), Modbus writing (by design)
 - history database; the VOP app reading from MQTT (it can already read TCP 10110)
+
+## Clients of the on-board broker (0.6.0)
+
+Broker tab, sub tab **Clients**. One row per client name (the MQTT client ID the device gives itself):
+login, address, connected or offline, first seen, number of connections, how many were lost, and a
+verdict: stable, lost N times in the last hour, unstable (3 or more losses in an hour, or 4 connects
+in 10 minutes). "History" shows the last 40 events of one client. Refused sign-ins are counted below
+the table.
+
+Read from Mosquitto's own log on `$SYS/broker/log/#` (`log_dest topic` in
+`/etc/mosquitto/conf.d/solrex.conf`). Kept in `/var/lib/solrex/broker-clients.json`. A client that was
+already connected when the collector started appears at its next connect or disconnect.
+
+## VOP users and levels (0.6.0)
+
+Users tab, sub tabs **Users** and **Levels**. A level has a number and a name; the lower the number,
+the greater the access. Levels 0 SolrexCorp, 1 Developer and 2 Admin are fixed. Own levels take 3 to 99.
+A user has a full name, a position and one level from the list.
+
+Kept in `/var/lib/solrex/users.json` and published, retained, for the VOP stations:
+
+    <vessel>/vop/levels    [{"number":0,"name":"SolrexCorp","fixed":true}, ...]
+    <vessel>/vop/users     [{"id":"u1","name":"...","position":"...","level":3}, ...]
+
+There is no password or PIN per user yet: the lists say who exists and at which level.
