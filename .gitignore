@@ -1,0 +1,19 @@
+# macOS, Python, Xcode
+.DS_Store
+__pycache__/
+*.pyc
+xcuserdata/
+*.xcuserstate
+
+# never in the repository: real configurations, keys, passwords, logs
+vessel.ini
+/local/
+*.key
+*.pem
+*.passwd
+trace.log*
+grant.json
+
+# kept on the developer's Mac only
+_removed_*/
+Backups/

@@ -1,0 +1,25 @@
+[Unit]
+Description=SOLREX Link (remote SSH over MQTT, monitor, watchdogs)
+After=network-online.target ssh.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=main
+# systemd restarts the Link if it stops reporting for 60 s, and whenever it exits
+WatchdogSec=60
+Restart=always
+RestartSec=5
+User=solrex-link
+Group=solrex-link
+RuntimeDirectory=solrex-link
+WorkingDirectory=/opt/solrex-link/current
+ExecStart=/usr/bin/python3 -m solrexlink.agent --config /etc/solrex-link/link.ini
+# sudo is needed for the restart commands, so NoNewPrivileges stays off; the rights are in /etc/sudoers.d/solrex-link
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

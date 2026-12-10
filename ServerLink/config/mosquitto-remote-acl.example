@@ -1,0 +1,20 @@
+# Rights on the REMOTE broker (shore). TLS only, no anonymous users.
+# The vessel can only report and answer; a person can only read the status, ask, and talk to a session.
+
+user alexander-vessel
+topic write alexander/link/status
+topic write alexander/link/event
+topic read  alexander/link/req
+topic read  alexander/link/cmd
+topic write alexander/link/reply/+
+topic read  alexander/link/s/+/up
+topic write alexander/link/s/+/down
+
+user kostas
+topic read  alexander/link/status
+topic read  alexander/link/event
+topic write alexander/link/req
+topic write alexander/link/cmd
+topic read  alexander/link/reply/+
+topic write alexander/link/s/+/up
+topic read  alexander/link/s/+/down
