@@ -346,6 +346,9 @@ class BrokerLink:
                 self.client.unsubscribe(topic)
 
     def _on_message(self, topic, payload, retain):
+        if self.fixed and topic.startswith("$SYS/"):
+            self.manager.collector.broker_admin.on_sys(topic, payload)
+            return
         key = self.manager.collector.key
         mine = self.fixed and topic.startswith(tuple("%s/%s/" % (key, part) for part in ("nav", "nmea", "modbus", "ext", "collector", "data")))
         for stream in list(self.streams):
@@ -622,6 +625,7 @@ class Manager:
     def start(self):
         self.brokers["onboard"] = BrokerLink(self, dict(id="onboard", name="On-board broker"), client=self.collector.mqtt)
         self.brokers["onboard"].start()
+        self.collector.mqtt.subscribe("$SYS/broker/#")              # the broker's own figures, for the page
         saved = {"brokers": [], "streams": []}
         if self.path and os.path.exists(self.path):
             try:

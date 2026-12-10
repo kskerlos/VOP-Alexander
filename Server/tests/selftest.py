@@ -333,6 +333,57 @@ check("a stream that data IDs use cannot be removed", "data IDs still use" in ht
 http("/api/data/delete", {"id": "wind.speed.any"}, token=token)
 check("a removed data ID is taken off the broker too", "wind.speed.any" not in {p["id"] for p in http("/api/state")[1]["data"]} and wait(lambda: seen.get("testship/data/wind/speed/any") == b"", 5))
 device2.stop()
+# --- the on-board broker: figures and logins
+for topic, text in (("$SYS/broker/version", "mosquitto version 2.0.18"), ("$SYS/broker/clients/connected", "7"), ("$SYS/broker/uptime", "3600 seconds"),
+                    ("$SYS/broker/load/messages/received/1min", "412.5")):
+    watcher.publish(topic, text)
+check("the on-board broker's own figures are shown", wait(lambda: http("/api/state")[1]["onboard"]["figures"].get("clients") == "7"
+                                                         and http("/api/state")[1]["onboard"]["connected"], 6), str(http("/api/state")[1]["onboard"]))
+check("the page tells the server's address", "ip" in http("/api/state")[1])
+code, answer = http("/api/login", {"name": "tank-system", "password": "tank-pass-1", "publish": "devices/tank-system/#", "read": "", "note": "Tank PLC gateway"}, token=token)
+check("a login for a device is made on the page", answer.get("ok"), str(answer))
+text = lambda path, **b: http(path, b, token=token)[1].get("text", "")      # noqa: E731
+check("a device may not publish to the server's own topics, change a system login, or have a short password",
+      "belong to the server" in text("/api/login", name="rogue", password="12345678", publish="testship/data/#")
+      and "belong to the server" in text("/api/login", name="rogue", password="12345678", publish="#")
+      and "system login" in text("/api/login", name="collector", password="12345678", publish="x/#")
+      and "8 characters" in text("/api/login", name="rogue", password="short", publish="x/#"))
+broker_file = os.path.join(tmp, "streams", "broker.json")
+wanted = json.load(open(broker_file))
+check("the wanted logins are written for the server to apply (file only readable by the collector)",
+      [l["name"] for l in wanted["logins"]] == ["tank-system"] and oct(os.stat(broker_file).st_mode & 0o777) == "0o600"
+      and http("/api/state")[1]["onboard"]["apply"]["state"] == "waiting" and "tank-pass-1" not in json.dumps(http("/api/state")[1]))
+# the root service, run here with stand-ins for mosquitto_passwd and systemctl
+fake = os.path.join(tmp, "bin")
+os.makedirs(fake)
+with open(os.path.join(fake, "mosquitto_passwd"), "w") as handle:
+    handle.write("#!/bin/sh\n# -b file user password\necho \"$3:HASHED($4)\" >> \"$2\"\n")
+with open(os.path.join(fake, "systemctl"), "w") as handle:
+    handle.write("#!/bin/sh\necho \"$@\" >> %s/systemctl.log\n" % tmp)
+os.chmod(os.path.join(fake, "mosquitto_passwd"), 0o755)
+os.chmod(os.path.join(fake, "systemctl"), 0o755)
+passwd, acl, vconf = os.path.join(tmp, "m.passwd"), os.path.join(tmp, "m.acl"), os.path.join(tmp, "vessel.ini")
+open(passwd, "w").write("collector:$7$abc\nvop:$7$def\nlink:$7$ghi\nold-device:$7$zzz\n")
+open(vconf, "w").write("[vessel]\nkey = testship\n")
+import subprocess  # noqa: E402
+env = dict(os.environ, PATH=fake + ":" + os.environ["PATH"], SOLREX_BROKER_STATE=broker_file, SOLREX_BROKER_RESULT=os.path.join(tmp, "streams", "broker-applied.json"),
+           SOLREX_BROKER_PASSWD=passwd, SOLREX_BROKER_ACL=acl, SOLREX_VESSEL_CONF=vconf)
+done = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "broker-apply.py")], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+pw, rights = open(passwd).read(), open(acl).read()
+check("the server applies them: system logins kept untouched, the device added, old ones gone",
+      done.returncode == 0 and "collector:$7$abc" in pw and "vop:$7$def" in pw and "tank-system:HASHED(tank-pass-1)" in pw and "old-device" not in pw, done.stdout.decode() + pw)
+check("...rights file: the device can publish to its topics only; the broker is told to re-read",
+      "user tank-system\ntopic write devices/tank-system/#" in rights and "user collector\ntopic readwrite testship/#" in rights
+      and "reload mosquitto" in open(os.path.join(tmp, "systemctl.log")).read(), rights)
+check("...and the page shows it as applied", wait(lambda: http("/api/state")[1]["onboard"]["apply"]["state"] == "applied", 5), str(http("/api/state")[1]["onboard"]["apply"]))
+json.dump({"n": 99, "logins": [{"name": "evil", "password": "12345678", "publish": ["testship/nav/#"], "read": []}]}, open(broker_file, "w"))
+done = subprocess.run([sys.executable, os.path.join(ROOT, "tools", "broker-apply.py")], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+check("the root service checks again by itself and refuses a list it does not accept, changing nothing",
+      done.returncode == 1 and b"belong to the server" in done.stdout and open(passwd).read() == pw and open(acl).read() == rights, done.stdout.decode())
+json.dump(wanted, open(broker_file, "w"))
+http("/api/login/delete", {"name": "tank-system"}, token=token)
+check("a login can be removed", http("/api/state")[1]["onboard"]["logins"] == [] and json.load(open(broker_file))["logins"] == [])
+
 saved_path = os.path.join(tmp, "streams", "streams.json")
 saved = json.load(open(saved_path))
 check("streams and brokers are saved (file only readable by the collector)",

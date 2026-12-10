@@ -1,0 +1,7 @@
+[Unit]
+Description=SOLREX: apply logins and rights to the on-board MQTT broker
+After=mosquitto.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/solrex/current/tools/broker-apply.py

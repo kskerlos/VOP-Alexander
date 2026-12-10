@@ -55,7 +55,7 @@ if [ ! -f /etc/solrex/vessel.ini ]; then
 fi
 
 ln -sfn "$NEW" "$BASE/current"
-cp "$NEW/systemd/solrex-collector.service" /etc/systemd/system/
+cp "$NEW/systemd/solrex-collector.service" "$NEW/systemd/solrex-broker.service" "$NEW/systemd/solrex-broker.path" /etc/systemd/system/
 printf '#!/bin/sh\nexec /usr/bin/python3 /opt/solrex/current/tools/watch.py --config /etc/solrex/vessel.ini "$@"\n' > /usr/local/bin/solrex-watch
 chmod 755 /usr/local/bin/solrex-watch
 
@@ -64,6 +64,11 @@ ls -1d "$REL"/*/ | sed 's#/$##' | sort | head -n -5 | while read -r old; do rm -
 
 systemctl daemon-reload
 systemctl enable --quiet solrex-collector.service
+# the on-board broker's logins are made on the page; this root service applies them when they change
+systemctl enable --quiet --now solrex-broker.path
+if [ -f /etc/mosquitto/conf.d/solrex.conf ]; then
+    python3 "$NEW/tools/broker-apply.py" | sed 's/^/broker: /' || true
+fi
 restart_services
 echo "installed release $STAMP"
 echo "check:  systemctl status solrex-collector   |   solrex-watch"

@@ -271,7 +271,7 @@ PAGE = r"""<!doctype html>
 :root{--bg:#0b1420;--panel:#121e2e;--line:#22344b;--text:#e6edf5;--dim:#8fa3ba;--accent:#4db3ff;--ok:#3ecf8e;--warn:#f5b942;--bad:#ff6b6b;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
 header{display:flex;align-items:center;gap:16px;padding:14px 22px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:5;flex-wrap:wrap}
-h1{font-size:16px;margin:0;font-weight:650;letter-spacing:.02em}.logo{height:24px;display:block}h1 span{color:var(--dim);font-weight:400}
+h1{font-size:16px;margin:0;font-weight:650;letter-spacing:.02em}.logo{height:24px;display:block}.addr{font-family:var(--mono);color:var(--text);font-size:12.5px;padding:3px 10px}h1 span{color:var(--dim);font-weight:400}
 nav{display:flex;gap:4px;margin-left:auto}nav button{background:none;border:1px solid transparent;color:var(--dim);padding:7px 14px;border-radius:8px;font:inherit;cursor:pointer}
 nav button.on{color:var(--text);background:var(--panel);border-color:var(--line)}nav a{color:var(--dim);padding:7px 14px;border-radius:8px;text-decoration:none;border:1px solid transparent}
 main{padding:20px 22px;max-width:1280px;margin:0 auto}section{display:none}section.on{display:block}
@@ -294,7 +294,7 @@ button.b{background:#1b2c42;border:1px solid var(--line);color:var(--text);paddi
 .chip{cursor:pointer;user-select:none}.chip.off{opacity:.35}.wrap{overflow-x:auto}.note{color:var(--dim);font-size:12.5px;margin-top:10px}
 </style></head><body>
 <header><img src="/logo.png" alt="SOLREX" class="logo"><h1>Link <span id="vessel"></span></h1><span class="tag" id="ver"></span><span class="sub" id="clock" style="margin:0"></span>
-<nav><button data-tab="overview" class="on">Overview</button><button data-tab="mqtt">MQTT settings</button><button data-tab="trace">Trace</button><a href="/streams/" id="streamstab">Data streams</a></nav></header>
+<nav><button data-tab="overview" class="on">Overview</button><button data-tab="mqtt">MQTT settings</button><button data-tab="trace">Trace</button><a href="/streams/" id="streamstab">Data streams</a></nav><span class="tag addr" id="addr" title="Address of this server and port of the platform"></span></header>
 <main>
 <section id="overview" class="on">
  <div class="grid" id="cards"></div>
@@ -365,7 +365,7 @@ document.querySelectorAll(".chip").forEach(c=>c.onclick=()=>{off.has(c.dataset.k
 $("#q").oninput=drawTrace;
 $("#nadd").onclick=async()=>{const t=$("#ntext").value.trim();if(!t)return;await post("/api/note",{text:t,by:$("#nby").value});$("#ntext").value="";tick()};
 $("#ntext").onkeydown=e=>{if(e.key=="Enter")$("#nadd").click()};
-async function tick(){try{const s=await(await fetch("/api/state")).json();token=s.token;$("#vessel").textContent="· "+s.vessel;$("#ver").textContent="version "+s.version;$("#clock").textContent="";overview(s);forms(s);$("#streamstab").style.display=s.streams?"":"none";
+async function tick(){try{const s=await(await fetch("/api/state")).json();token=s.token;$("#vessel").textContent="· "+s.vessel;$("#ver").textContent="version "+s.version;$("#clock").textContent="";$("#addr").textContent=((s.status.health||{}).ip||location.hostname)+" : "+(location.port||"80");overview(s);forms(s);$("#streamstab").style.display=s.streams?"":"none";
   if(s.trace_seq<seq){trace=[];seq=0}
   if(s.trace_seq>seq){const n=await(await fetch("/api/trace?since="+seq)).json();trace=trace.concat(n);if(n.length)seq=n[n.length-1].seq;drawTrace()}
  }catch(e){$("#clock").innerHTML='<span class="bad">no answer from the Link – it may be restarting</span>'}}

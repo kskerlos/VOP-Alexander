@@ -13,6 +13,23 @@ def _read(path):
         return ""
 
 
+def primary_ip():
+    """The address of this server on its network (no packet is sent: the system only picks the route)."""
+    import socket as _socket
+    for target in ("10.255.255.255", "192.168.255.255", "8.8.8.8"):
+        probe = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM)
+        try:
+            probe.connect((target, 9))
+            address = probe.getsockname()[0]
+            if address and not address.startswith("127."):
+                return address
+        except OSError:
+            pass
+        finally:
+            probe.close()
+    return ""
+
+
 class Health:
     def __init__(self, disks=("/",)):
         self.disks = list(disks)
@@ -30,7 +47,7 @@ class Health:
         return sum(values), values[3] + (values[4] if len(values) > 4 else 0)
 
     def read(self):
-        out = {"host": socket.gethostname(), "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        out = {"host": socket.gethostname(), "ip": primary_ip(), "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
         try:
             out["uptime_s"] = int(float(_read("/proc/uptime").split()[0]))
         except (ValueError, IndexError):

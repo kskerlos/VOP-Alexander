@@ -1,6 +1,6 @@
 # ALEXANDER – vessel server (SOLREX)
 
-Version 0.4.0 · 10 December 2026
+Version 0.5.0 · 10 December 2026
 
 The Linux server on board is the place where all data and data streams of the vessel come
 together. This folder is everything that runs on it. Python 3 only, nothing to install from
@@ -80,6 +80,27 @@ Published by the new stream kinds:
 Modbus items are written one per line: `name, kind, address, type, scale, unit`
 (kind: holding · input · coil · discrete; type: u16 · i16 · u32 · i32 · f32 · bit; addresses start at 0).
 
+## The on-board MQTT broker
+
+This server hosts the vessel's local broker: Mosquitto, installed and set up by the install
+(`tools/setup-broker.sh`), port 1883 on the vessel network, no anonymous access, started with the
+server and restarted by SOLREX Link's watchdog if it stops. Everything the collector gathers is
+published there and the VOP stations read from it.
+
+On the Data streams page, section **On-board broker**:
+
+- its state and own figures: version, time running, clients connected, messages in and out per minute
+- **logins**: one per device or program that connects. A login can only publish to and read the
+  topics it was given. The three system logins (`collector`, `vop`, `link`) are shown and cannot be
+  changed there. Topics under `alexander/nav, /nmea, /modbus, /ext, /data, /collector` belong to
+  the server; no device login can publish to them.
+
+The collector has no rights on the broker's files. It writes the wanted logins to
+`/var/lib/solrex/broker.json`; the root service `solrex-broker` (started by `solrex-broker.path`
+when that file changes) checks every value again and applies them with `tools/broker-apply.py`,
+then tells the broker to re-read its files without dropping its clients. The page shows whether
+the server applied them.
+
 ## Topics (all start with the vessel key, here `alexander`)
 
 | Topic | Content |
@@ -137,7 +158,7 @@ over the remote SSH of SOLREX Link, which is not touched by it.
 ## Test without a ship
 
 ```
-python3 tests/selftest.py                    # 67 checks: MQTT, collector, failover, data streams, data IDs
+python3 tests/selftest.py                    # 77 checks: MQTT, collector, failover, data streams, data IDs, broker logins
 python3 tests/minibroker.py 1883             # small test broker (tests only – on board use Mosquitto)
 python3 tools/nmea-sim.py                    # GPS, gyro and two wind stations off Jeddah by UDP
 python3 -m solrex.collector --config config/alexander.ini

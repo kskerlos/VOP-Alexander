@@ -69,7 +69,7 @@ def render(vessel, status):
         parts.append("memory %.0f%% of %s" % (h["memory_used_percent"], _size(h.get("memory_total", 0))))
     if "temperature_c" in h:
         parts.append("%.0f °C" % h["temperature_c"])
-    lines.append("  server %s: %s" % (h.get("host", "?"), ", ".join(parts)))
+    lines.append("  server %s%s: %s" % (h.get("host", "?"), (" (%s)" % h["ip"]) if h.get("ip") else "", ", ".join(parts)))
     for path, d in sorted(h.get("disks", {}).items()):
         lines.append("  disk %-12s %.0f%% of %s" % (path, d.get("used_percent", 0), _size(d.get("total", 0))))
     services = status.get("services", {})

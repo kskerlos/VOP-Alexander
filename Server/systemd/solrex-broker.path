@@ -1,0 +1,9 @@
+[Unit]
+Description=SOLREX: apply broker logins when the collector saves them
+
+[Path]
+PathChanged=/var/lib/solrex/broker.json
+Unit=solrex-broker.service
+
+[Install]
+WantedBy=multi-user.target

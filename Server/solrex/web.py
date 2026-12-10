@@ -24,6 +24,23 @@ log = logging.getLogger("web")
 ASSETS = {"/logo.png": "solrex-logo.png", "/mark.png": "solrex-mark.png"}
 
 
+def primary_ip():
+    """The address of this server on its network (no packet is sent: the system only picks the route)."""
+    import socket as _socket
+    for target in ("10.255.255.255", "192.168.255.255", "8.8.8.8"):
+        probe = _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM)
+        try:
+            probe.connect((target, 9))
+            address = probe.getsockname()[0]
+            if address and not address.startswith("127."):
+                return address
+        except OSError:
+            pass
+        finally:
+            probe.close()
+    return ""
+
+
 class Web:
     def __init__(self, collector, section):
         self.collector = collector
@@ -119,6 +136,10 @@ class Web:
                         return self._send(200, {"ok": True, "id": manager.put_broker(body)})
                     elif self.path == "/api/broker/delete":
                         manager.delete_broker(str(body.get("id", "")))
+                    elif self.path == "/api/login":
+                        return self._send(200, {"ok": True, "id": web.collector.broker_admin.put(body)})
+                    elif self.path == "/api/login/delete":
+                        web.collector.broker_admin.delete(str(body.get("name", "")))
                     elif self.path == "/api/data":
                         return self._send(200, {"ok": True, "id": manager.put_data(body)})
                     elif self.path == "/api/data/delete":
@@ -143,7 +164,7 @@ class Web:
     def state(self):
         c = self.collector
         out = c.streams.summary()
-        out.update(token=self.token, vessel=c.key, version=__version__, utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        out.update(onboard=c.broker_admin.summary(), ip=primary_ip(), token=self.token, vessel=c.key, version=__version__, utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                    running_s=int(time.monotonic() - c.streams.started))
         return out
 
@@ -155,8 +176,8 @@ PAGE = r"""<!doctype html>
 :root{--bg:#0b1420;--panel:#121e2e;--line:#22344b;--text:#e6edf5;--dim:#8fa3ba;--accent:#4db3ff;--ok:#3ecf8e;--warn:#f5b942;--bad:#ff6b6b;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
 header{display:flex;align-items:center;gap:16px;padding:14px 22px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:5;flex-wrap:wrap}
-.logo{height:24px;display:block}h1{font-size:16px;margin:0;font-weight:650}h1 span{color:var(--dim);font-weight:400}
-nav{display:flex;gap:4px;margin-left:auto}nav a{color:var(--dim);padding:7px 14px;border-radius:8px;text-decoration:none;border:1px solid transparent}nav a.on{color:var(--text);background:var(--panel);border-color:var(--line)}
+.logo{height:24px;display:block}.addr{font-family:var(--mono);text-transform:none;color:var(--text);font-size:12.5px;padding:3px 10px}h1{font-size:16px;margin:0;font-weight:650}h1 span{color:var(--dim);font-weight:400}
+nav{display:flex;gap:4px;margin-left:auto}nav:empty{display:none}nav:empty+.addr{margin-left:auto}nav a{color:var(--dim);padding:7px 14px;border-radius:8px;text-decoration:none;border:1px solid transparent}nav a.on{color:var(--text);background:var(--panel);border-color:var(--line)}
 main{padding:20px 22px;max-width:1280px;margin:0 auto}h2{font-size:11.5px;text-transform:uppercase;letter-spacing:.09em;color:var(--dim);margin:22px 0 10px;font-weight:600;display:flex;align-items:center;gap:12px}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 18px;margin-bottom:10px}
 .row{display:flex;align-items:center;gap:14px;flex-wrap:wrap}.name{font-size:16px;font-weight:650}.sub{color:var(--dim);font-size:13px;word-break:break-word}
@@ -181,14 +202,18 @@ td{padding:6px 10px;border-bottom:1px solid #1a2a3d;vertical-align:middle}td.k,t
 .msg{min-height:20px;margin-top:10px;font-size:13.5px;color:var(--bad)}.hint{color:var(--dim);font-size:12.5px;margin-top:5px}.empty{color:var(--dim);padding:6px 0}
 </style></head><body>
 <header><img src="logo.png" alt="SOLREX" class="logo"><h1>Data streams <span id="vessel"></span></h1><span class="tag" id="ver" style="text-transform:none"></span><span class="sub" id="clock"></span>
-<nav id="nav"></nav></header>
+<nav id="nav"></nav><span class="tag addr" id="addr" title="Address of this server and port of the platform"></span></header>
 <main>
 <h2>Streams <span style="flex:1"></span><button class="s" data-add="nmea">+ NMEA</button><button class="s" data-add="modbus">+ Modbus</button><button class="s" data-add="mqtt">+ MQTT</button></h2>
 <div id="streams"></div>
 <h2>Data IDs <span style="flex:1"></span><button class="s" id="adddata">+ Data ID</button></h2>
 <div class="card" style="padding:6px 8px"><div id="data"></div></div>
 <div class="hint">A data ID pairs one piece of data of one stream with a name of your own. Open "Data" on a stream to see what was found in its messages and give IDs with one click. Each ID is published on the on-board broker under <span class="idt" id="dataprefix"></span> and is the handle for routing later.</div>
-<h2>MQTT brokers <span style="flex:1"></span><button class="s" id="addbroker">+ Broker</button></h2>
+<h2>On-board broker (this server) <span style="flex:1"></span><button class="s" id="addlogin">+ Login</button></h2>
+<div class="card"><div class="row"><span class="dot" id="obdot"></span><span class="name">Mosquitto</span><span class="sub" id="obinfo"></span><span class="nums" id="obnums"></span></div>
+<div class="sub" id="obapply" style="margin-top:4px"></div><div id="logins" style="margin-top:10px"></div></div>
+<div class="hint">The server's own MQTT broker: everything the collector gathers is published here, and the VOP stations read from it. A login lets one device or program connect; it can only publish to and read the topics you give it. Topics under <span class="idt" id="reserved"></span> belong to the server.</div>
+<h2>Brokers for MQTT streams <span style="flex:1"></span><button class="s" id="addbroker">+ Broker</button></h2>
 <div id="brokers"></div>
 <div class="hint">A broker is defined once and shared: each MQTT stream takes its own topics from it. The collector only reads from streams: Modbus is polled with read functions only, MQTT is subscribed only.</div>
 </main>
@@ -220,8 +245,22 @@ function draw(){const s=state,key=JSON.stringify(s.streams.map(x=>[x.id,x.name,x
  for(const x of s.streams){const c=$("#s-"+CSS.escape(x.id));if(!c)continue;c.querySelector(".dot").className="dot "+dot(x);c.querySelector(".tg").textContent=x.target;c.querySelector(".nums").innerHTML=numbers(x);
   const st=c.querySelector(".st");st.textContent=x.state+(x.detail?" · "+x.detail:"");st.className="sub st"+(x.state=="error"?" err":"");const e=c.querySelector(".en");if(e)e.textContent=x.enabled?"Switch off":"Switch on";
   c.querySelector(".mon").classList.toggle("on",!!open[x.id]);const d=c.querySelector(".dat");d.classList.toggle("on",!!sig[x.id]);d.textContent=`Data ${x.signals}`+(x.ids?` · ${x.ids} ID${x.ids>1?"s":""}`:"")}
- drawData();
+ drawData();drawOnboard();
  for(const b of s.brokers){const c=$("#b-"+CSS.escape(b.id));if(!c)continue;c.querySelector(".dot").className="dot "+(b.connected?"ok":"bad");c.querySelector(".tg").textContent=b.target+(b.settings.username?" · user "+b.settings.username:"");c.querySelector(".st").textContent=b.connected?"":(b.error||"not connected")}}
+function drawOnboard(){const o=state.onboard,g=o.figures||{};$("#obdot").className="dot "+(o.connected?"ok":"bad");
+ $("#obinfo").innerHTML=o.connected?`running · port ${o.port}${g.version?" · "+esc(g.version.replace("mosquitto version ","version ")):""}${g.uptime?" · up "+span(parseInt(g.uptime)):""}`:`<span class="err">not reachable${o.error?": "+esc(o.error):""}</span>`;
+ $("#obnums").innerHTML=g.clients!=null?`<span>clients <b>${esc(g.clients)}</b></span><span>in <b>${Math.round(g.in_per_min||0)}</b>/min</span><span>out <b>${Math.round(g.out_per_min||0)}</b>/min</span><span>kept <b>${esc(g.retained??"–")}</b></span>`:"";
+ const a=o.apply;$("#obapply").innerHTML=a.state=="waiting"?'<span class="info">Saved. Waiting for the server to apply it to the broker…</span>':a.state=="refused"?`<span class="err">The server did not apply the logins: ${esc(a.text)}</span>`:(o.logins.length?`Logins applied to the broker${a.utc?" at "+esc(a.utc.replace("T"," ").replace("Z"," UTC")):""}.`:"");
+ $("#reserved").textContent=state.vessel+"/nav, /nmea, /modbus, /ext, /data, /collector";
+ $("#logins").innerHTML="<table><tr><th>Login</th><th>May publish to</th><th>May read</th><th>Note</th><th></th></tr>"+o.system.map(l=>`<tr><td class="idt">${esc(l.name)}</td><td class="k">${l.name=="collector"?esc(state.vessel)+"/#":"–"}</td><td class="k">${l.name=="collector"?"#":esc(state.vessel)+"/#"}</td><td class="sub">${esc(l.note)}</td><td class="sub" style="text-align:right">system</td></tr>`).join("")+
+  o.logins.map(l=>`<tr><td class="idt">${esc(l.name)}</td><td class="k">${l.publish.map(esc).join("<br>")||"–"}</td><td class="k">${l.read.map(esc).join("<br>")||"–"}</td><td class="sub">${esc(l.note)}</td><td style="text-align:right;white-space:nowrap"><button class="s" data-le="${esc(l.name)}">Edit</button> <button class="s d" data-ld="${esc(l.name)}">Remove</button></td></tr>`).join("")+"</table>";
+ document.querySelectorAll("[data-le]").forEach(b=>b.onclick=()=>loginForm(state.onboard.logins.find(l=>l.name==b.dataset.le)));
+ document.querySelectorAll("[data-ld]").forEach(b=>b.onclick=async()=>{if(confirm("Remove the login "+b.dataset.ld+"? The device will not be able to connect any more.")){await post("api/login/delete",{name:b.dataset.ld});tick()}})}
+function loginForm(l){const v=l||{publish:[],read:[]};dialog(l?"Edit login":"New login for the on-board broker","For one device or program that connects to this server's broker.",
+ f("Login name","name",v.name,"text",'placeholder="tank-system"')+f("Password","password","","password",`placeholder="${l?"stored – leave empty to keep":"8 characters or more"}" autocomplete="new-password"`)+
+ `<label>May publish to, one topic per line</label><textarea name="publish" style="min-height:70px" placeholder="devices/tank-system/#">${esc(v.publish.join("\n"))}</textarea><label>May read, one topic per line (can be empty)</label><textarea name="read" style="min-height:50px">${esc(v.read.join("\n"))}</textarea>`+f("Note (optional)","note",v.note),
+ x=>post("api/login",{...x,old_name:l?l.name:""}))}
+$("#addlogin").onclick=()=>loginForm(null);
 const val=v=>v===null||v===undefined?"–":typeof v=="number"?(Number.isInteger(v)?v:+v.toFixed(5)):String(v);
 function drawData(){const d=state.data||[];$("#dataprefix").textContent=state.vessel+"/data/…";
  $("#data").innerHTML=d.length?"<table><tr><th>ID</th><th>Name</th><th>From stream</th><th>Key in the stream</th><th>Value</th><th>Last</th><th></th></tr>"+d.map(p=>`<tr><td class="idt">${esc(p.id)}</td><td>${esc(p.name)}</td><td>${esc(p.stream_name??p.stream+" (missing)")}</td><td class="k">${esc(p.key)}</td><td class="v">${esc(val(p.value))} ${esc(p.unit)}</td><td class="sub">${p.age_s==null?"never":p.age_s<100?p.age_s.toFixed(1)+" s ago":span(p.age_s)+" ago"}</td><td style="text-align:right;white-space:nowrap"><button class="s" data-de="${esc(p.id)}">Edit</button> <button class="s d" data-dd="${esc(p.id)}">Remove</button></td></tr>`).join("")+"</table>":'<div class="empty" style="padding:8px 10px">No data IDs yet.</div>';
@@ -272,7 +311,7 @@ function brokerForm(b){const s=b?b.settings:{};dialog(b?"Edit broker":"New broke
  f("Name","name",b?b.name:"")+`<div class="two"><div style="flex:3">${f("Host","host",s.host)}</div>${f("Port","port",s.port||1883,"number")}</div><div class="two">${f("User","username",s.username)}${f("Password","password","","password",`placeholder="${b&&b.has_password?"stored – leave empty to keep":"none"}" autocomplete="new-password"`)}</div>
  <label class="check"><input type="checkbox" name="tls" ${s.tls?"checked":""}> TLS (encrypted)</label><label class="check"><input type="checkbox" name="tls_insecure" ${s.tls_insecure?"checked":""}> Accept a certificate that cannot be verified</label>`,v=>post("api/broker",{...v,id:b?b.id:""}))}
 document.querySelectorAll("[data-add]").forEach(b=>b.onclick=()=>streamForm(null,b.dataset.add));$("#addbroker").onclick=()=>brokerForm(null);
-async function tick(){try{state=await(await fetch("api/state")).json();token=state.token;$("#vessel").textContent="· "+state.vessel;$("#ver").textContent="collector "+state.version;$("#clock").textContent=state.utc.replace("T"," ").replace("Z","")+" UTC";draw()}
+async function tick(){try{state=await(await fetch("api/state")).json();token=state.token;$("#vessel").textContent="· "+state.vessel;$("#ver").textContent="collector "+state.version;$("#clock").textContent=state.utc.replace("T"," ").replace("Z","")+" UTC";$("#addr").textContent=(state.ip||location.hostname)+" : "+(location.port||"80");draw()}
  catch(e){$("#clock").innerHTML='<span class="err">no answer from the collector</span>'}}
 tick();setInterval(tick,2000);setInterval(traffic,700);setInterval(signals,2000);
 </script></body></html>

@@ -25,6 +25,7 @@ import threading
 import time
 
 from . import __version__, config, nmea
+from .broker_admin import BrokerAdmin
 from .streams import Manager
 from .web import Web
 
@@ -294,6 +295,8 @@ class Collector:
         self._republish = False
         # data streams made on the page (Modbus, MQTT, more NMEA) and the page itself
         self.streams = Manager(self, str(get("streams_file", "")).strip())
+        streams_file = str(get("streams_file", "")).strip()
+        self.broker_admin = BrokerAdmin(self, str(get("broker_file", os.path.join(os.path.dirname(streams_file), "broker.json") if streams_file else "")).strip())
         self.web = None
         web = cfg["web"] if cfg.has_section("web") else None
         if web is None or web.getboolean("enabled", fallback=True):

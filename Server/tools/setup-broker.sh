@@ -31,6 +31,7 @@ cat > "$ACL" <<TXT
 user collector
 topic readwrite $KEY/#
 topic read #
+topic read \$SYS/#
 
 user vop
 topic read $KEY/#
