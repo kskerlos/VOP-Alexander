@@ -581,6 +581,17 @@ class Manager:
                      ids=taken.get(key, []) + [p["id"] for p in self._patterns if p["stream"] == stream_id and fnmatch.fnmatchcase(key, p["key"])],
                      suggest=self.suggest_id(stream_id, key)) for key, entry in list(stream.signals.items())]
 
+    def suggestions(self, limit=300):
+        """Everything found in all streams that has no data ID yet."""
+        out = []
+        for stream in list(self.streams.values()):
+            for item in self.signals(stream.id):
+                if not item["ids"]:
+                    out.append(dict(item, stream=stream.id, stream_name=stream.name, type=stream.kind))
+                    if len(out) >= limit:
+                        return out
+        return out
+
     def put_data(self, body):
         with self.lock:
             identity = str(body.get("id") or "").strip().lower()

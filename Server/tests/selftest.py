@@ -322,6 +322,10 @@ http("/api/data", {"id": "wind.speed.any", "stream": "wind1", "key": "*MWV:wind.
 device2.publish("plant/tanks/fo1/status", json.dumps({"level": 67.0, "pump": {"on": False}}))
 check("an MQTT value gets its ID; a key with * matches any talker", wait(lambda: js("testship/data/tank/fo1/level").get("value") == 67.0 and js("testship/data/wind/speed/any").get("value") == 12.5, 6),
       str(js("testship/data/tank/fo1/level")) + str(js("testship/data/wind/speed/any")))
+waiting = http("/api/suggestions")[1]
+check("everything found without an ID is offered in one list, across all streams",
+      any(x["stream"] == "gyro1" and x["key"] == "HEROT:heading.rot_dpm" and x["suggest"] == "nav.heading.rot_dpm" for x in waiting)
+      and any(x["stream"] == "engine-plc" for x in waiting) and not any(x["key"] == "HEHDT:heading.true" and x["stream"] == "gyro1" for x in waiting), str([(x["stream"], x["key"]) for x in waiting][:8]))
 listed = {p["id"]: p for p in http("/api/state")[1]["data"]}
 check("the data ID list shows stream, key, value and age", listed["nav.heading.true"]["value"] == 339.5 and listed["nav.heading.true"]["stream_name"] == "gyro1"
       and listed["nav.heading.true"]["age_s"] is not None and signals("gyro1")["HEHDT:heading.true"]["ids"] == ["nav.heading.true"], str(listed.get("nav.heading.true")))

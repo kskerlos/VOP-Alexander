@@ -107,6 +107,8 @@ class Web:
                     except ValueError:
                         since = 0
                     self._send(200, stream.traffic.since(since) if stream else [])
+                elif url.path == "/api/suggestions":
+                    self._send(200, web.collector.streams.suggestions())
                 elif url.path == "/api/signals":
                     self._send(200, web.collector.streams.signals(parse_qs(url.query).get("id", [""])[0]))
                 else:
@@ -199,29 +201,42 @@ textarea{font:12.5px/1.5 var(--mono);min-height:130px;resize:vertical}.two{displ
 table{width:100%;border-collapse:collapse;font-size:13.5px}th{font-size:11.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--dim);text-align:left;font-weight:600;padding:6px 10px;border-bottom:1px solid var(--line)}
 td{padding:6px 10px;border-bottom:1px solid #1a2a3d;vertical-align:middle}td.k,td.v{font-family:var(--mono);font-size:12.5px}td.v{color:var(--ok)}.idt{font-family:var(--mono);font-size:12.5px;color:var(--accent)}
 .sig{margin-top:12px;border:1px solid var(--line);border-radius:10px;overflow:hidden}.sig .head{padding:8px 12px;background:#0d1826;border-bottom:1px solid var(--line);display:flex;gap:10px;align-items:center}.sig .body{max-height:320px;overflow:auto}
-.msg{min-height:20px;margin-top:10px;font-size:13.5px;color:var(--bad)}.hint{color:var(--dim);font-size:12.5px;margin-top:5px}.empty{color:var(--dim);padding:6px 0}
+.msg{min-height:20px;margin-top:10px;font-size:13.5px;color:var(--bad)}.hint{color:var(--dim);font-size:12.5px;margin-top:5px}.empty{color:var(--dim);padding:6px 0}.view{display:none}.view.on{display:block}
 </style></head><body>
-<header><img src="logo.png" alt="SOLREX" class="logo"><h1>Data streams <span id="vessel"></span></h1><span class="tag" id="ver" style="text-transform:none"></span><span class="sub" id="clock"></span>
+<header><img src="logo.png" alt="SOLREX" class="logo"><h1><span id="title" style="color:var(--text);font-weight:650">Data streams</span> <span id="vessel"></span></h1><span class="tag" id="ver" style="text-transform:none"></span><span class="sub" id="clock"></span>
 <nav id="nav"></nav><span class="tag addr" id="addr" title="Address of this server and port of the platform"></span></header>
 <main>
+<div class="view" id="view-streams">
 <h2>Streams <span style="flex:1"></span><button class="s" data-add="nmea">+ NMEA</button><button class="s" data-add="modbus">+ Modbus</button><button class="s" data-add="mqtt">+ MQTT</button></h2>
 <div id="streams"></div>
+<h2>Brokers for MQTT streams <span style="flex:1"></span><button class="s" id="addbroker">+ Broker</button></h2>
+<div id="brokers"></div>
+<div class="hint">A broker is defined once and shared: each MQTT stream takes its own topics from it. The collector only reads from streams: Modbus is polled with read functions only, MQTT is subscribed only.</div>
+</div>
+<div class="view" id="view-ids">
 <h2>Data IDs <span style="flex:1"></span><button class="s" id="adddata">+ Data ID</button></h2>
 <div class="card" style="padding:6px 8px"><div id="data"></div></div>
-<div class="hint">A data ID pairs one piece of data of one stream with a name of your own. Open "Data" on a stream to see what was found in its messages and give IDs with one click. Each ID is published on the on-board broker under <span class="idt" id="dataprefix"></span> and is the handle for routing later.</div>
+<div class="hint">A data ID pairs one piece of data of one stream with a name of your own. Each ID is published on the on-board broker under <span class="idt" id="dataprefix"></span> and is the handle for routing later.</div>
+<h2>Found in the streams, no ID yet <span style="flex:1"></span><button class="s" id="giveall" style="display:none"></button></h2>
+<div class="card" style="padding:6px 8px"><div id="sugg"></div></div>
+<div class="hint">The collector reads every message of every stream and lists the data it finds. Give an ID to the ones you need; the rest can stay without.</div>
+</div>
+<div class="view" id="view-broker">
 <h2>On-board broker (this server) <span style="flex:1"></span><button class="s" id="addlogin">+ Login</button></h2>
 <div class="card"><div class="row"><span class="dot" id="obdot"></span><span class="name">Mosquitto</span><span class="sub" id="obinfo"></span><span class="nums" id="obnums"></span></div>
 <div class="sub" id="obapply" style="margin-top:4px"></div><div id="logins" style="margin-top:10px"></div></div>
 <div class="hint">The server's own MQTT broker: everything the collector gathers is published here, and the VOP stations read from it. A login lets one device or program connect; it can only publish to and read the topics you give it. Topics under <span class="idt" id="reserved"></span> belong to the server.</div>
-<h2>Brokers for MQTT streams <span style="flex:1"></span><button class="s" id="addbroker">+ Broker</button></h2>
-<div id="brokers"></div>
-<div class="hint">A broker is defined once and shared: each MQTT stream takes its own topics from it. The collector only reads from streams: Modbus is polled with read functions only, MQTT is subscribed only.</div>
+</div>
 </main>
 <dialog id="dlg"><form method="dialog" id="form"></form></dialog>
 <script>
 const $=s=>document.querySelector(s),esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 let token="",state=null,open={},built="",sig={};
-if(location.pathname.startsWith("/streams"))$("#nav").innerHTML='<a href="/">Overview</a><a href="/#mqtt">MQTT settings</a><a href="/#trace">Trace</a><a class="on" href="/streams/">Data streams</a>';
+const VIEWS={streams:"Data streams",ids:"Data IDs",broker:"Broker"};
+$("#nav").innerHTML=(location.pathname.startsWith("/streams")?'<a href="/">Overview</a><a href="/#mqtt">MQTT settings</a><a href="/#trace">Trace</a>':"")+Object.entries(VIEWS).map(([k,t])=>`<a href="#${k}" data-v="${k}">${t}</a>`).join("");
+function show(){const v=VIEWS[location.hash.slice(1)]?location.hash.slice(1):"streams";document.querySelectorAll(".view").forEach(e=>e.classList.toggle("on",e.id=="view-"+v));
+ document.querySelectorAll("#nav a[data-v]").forEach(a=>a.classList.toggle("on",a.dataset.v==v));$("#title").textContent=VIEWS[v];document.title="SOLREX "+VIEWS[v].toLowerCase();if(v=="ids")suggestions()}
+window.addEventListener("hashchange",show);show();
 const span=s=>{s=Math.max(0,Math.floor(s));const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return d?`${d}d ${h}h`:h?`${h}h ${m}m`:m?`${m}m`:`${s}s`};
 async function post(path,body){const r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json","X-Solrex-Token":token},body:JSON.stringify(body)});return r.json()}
 const dot=s=>s.state=="connected"?"ok":s.state=="off"||s.state=="stopped"||(s.state=="waiting"&&s.age_s==null)?"":s.state=="error"?"bad":"warn";
@@ -271,10 +286,15 @@ async function signals(){for(const id in sig){const box=$("#s-"+CSS.escape(id)+"
  box.innerHTML=`<div class="sig"><div class="head"><span class="sub">Found in the messages of this stream: ${list.length}</span><span style="flex:1"></span>${free.length>1?`<button class="s" data-all="${esc(id)}">Give IDs to all ${free.length} without one</button>`:""}</div><div class="body">${list.length?"<table><tr><th>Key</th><th>Value now</th><th>Seen</th><th>Last</th><th>Data ID</th></tr>"+list.map((x,i)=>`<tr><td class="k">${esc(x.key)}</td><td class="v">${esc(val(x.value))}</td><td class="sub">${x.count}×</td><td class="sub">${x.age_s<100?x.age_s.toFixed(1)+" s":span(x.age_s)}</td><td>${x.ids.length?x.ids.map(i=>`<span class="idt">${esc(i)}</span>`).join(", "):`<button class="s" data-give="${i}">Give ID: ${esc(x.suggest)}</button>`}</td></tr>`).join("")+"</table>":'<div class="empty" style="padding:8px 12px">Nothing yet. Data appears here as soon as messages arrive.</div>'}</div></div>`;
  box.querySelectorAll("[data-give]").forEach(b=>b.onclick=()=>{const x=list[+b.dataset.give];dataForm(null,{id:x.suggest,stream:id,key:x.key})});
  const all=box.querySelector("[data-all]");if(all)all.onclick=async()=>{all.disabled=true;for(const x of free){await post("api/data",{id:x.suggest,stream:id,key:x.key,name:""})}tick();signals()}}}
+async function suggestions(){if(!state||!$("#view-ids").classList.contains("on"))return;let list=[];try{list=await(await fetch("api/suggestions")).json()}catch(e){return}
+ const all=$("#giveall");all.style.display=list.length>1?"":"none";all.textContent=`Give IDs to all ${list.length}`;
+ all.onclick=async()=>{all.disabled=true;for(const x of list){await post("api/data",{id:x.suggest,stream:x.stream,key:x.key,name:""})}all.disabled=false;tick();suggestions()};
+ $("#sugg").innerHTML=list.length?"<table><tr><th>Stream</th><th>Key in the stream</th><th>Value now</th><th>Last</th><th></th></tr>"+list.map((x,i)=>`<tr><td>${esc(x.stream_name)} <span class="tag t-${x.type}">${x.type}</span></td><td class="k">${esc(x.key)}</td><td class="v">${esc(val(x.value))}</td><td class="sub">${x.age_s<100?x.age_s.toFixed(1)+" s":span(x.age_s)}</td><td style="text-align:right"><button class="s" data-sg="${i}">Give ID: ${esc(x.suggest)}</button></td></tr>`).join("")+"</table>":'<div class="empty" style="padding:8px 10px">Nothing without an ID. New data appears here as soon as a stream receives it.</div>';
+ document.querySelectorAll("[data-sg]").forEach(b=>b.onclick=()=>{const x=list[+b.dataset.sg];dataForm(null,{id:x.suggest,stream:x.stream,key:x.key})})}
 function dataForm(p,pre){const v=p||pre||{};dialog(p?"Edit data ID":"New data ID","Pairs one piece of data of one stream with an ID.",
  f("ID","id",v.id,"text",'placeholder="nav.heading.true"')+f("Name (optional)","name",v.name)+`<label>From stream</label><select name="stream">${state.streams.map(x=>`<option value="${esc(x.id)}" ${v.stream==x.id?"selected":""}>${esc(x.name)} (${x.type})</option>`).join("")}</select>`+
  f("Key in the stream","key",v.key,"text",'placeholder="HEHDT:heading.true"')+`<div class="hint">Take it from the stream's Data list. * stands for any text, e.g. *HDT:heading.true for any talker.</div>`+f("Unit (optional)","unit",v.unit),
- async x=>{const r=await post("api/data",{...x,old_id:p?p.id:""});if(r.ok)signals();return r})}
+ async x=>{const r=await post("api/data",{...x,old_id:p?p.id:""});if(r.ok){signals();suggestions()}return r})}
 $("#adddata").onclick=()=>dataForm(null,{});
 function toggle(id){if(open[id]){delete open[id];$("#s-"+CSS.escape(id)+" .termbox").innerHTML=""}else{open[id]={since:0,paused:false,filter:"",lines:[]};mount(id)}draw()}
 function mount(id){const box=$("#s-"+CSS.escape(id)+" .termbox"),o=open[id];
@@ -313,6 +333,6 @@ function brokerForm(b){const s=b?b.settings:{};dialog(b?"Edit broker":"New broke
 document.querySelectorAll("[data-add]").forEach(b=>b.onclick=()=>streamForm(null,b.dataset.add));$("#addbroker").onclick=()=>brokerForm(null);
 async function tick(){try{state=await(await fetch("api/state")).json();token=state.token;$("#vessel").textContent="· "+state.vessel;$("#ver").textContent="collector "+state.version;$("#clock").textContent=state.utc.replace("T"," ").replace("Z","")+" UTC";$("#addr").textContent=(state.ip||location.hostname)+" : "+(location.port||"80");draw()}
  catch(e){$("#clock").innerHTML='<span class="err">no answer from the collector</span>'}}
-tick();setInterval(tick,2000);setInterval(traffic,700);setInterval(signals,2000);
+tick();setInterval(tick,2000);setInterval(traffic,700);setInterval(signals,2000);setInterval(suggestions,3000);
 </script></body></html>
 """
