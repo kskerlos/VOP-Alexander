@@ -18,6 +18,8 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
+import urllib.error
+import urllib.request
 
 from . import __version__, clock
 from .mqtt import MQTTClient
@@ -58,6 +60,8 @@ class Dashboard:
         if not self.password and bind not in ("127.0.0.1", "localhost"):
             log.warning("[dashboard] has no password: the dashboard is only reachable on the server itself (127.0.0.1)")
             bind = "127.0.0.1"
+        # the collector's Data streams page, shown under /streams/ (same address, same password)
+        self.streams_url = section.get("streams_url", "http://127.0.0.1:8788").strip().rstrip("/")
         self.token = secrets.token_hex(16)        # must come back with every change (stops requests from other web pages)
         self.failed = {}
         dashboard = self
@@ -100,9 +104,30 @@ class Dashboard:
                 self._send(401, "password needed", "text/plain", {"WWW-Authenticate": 'Basic realm="SOLREX Link"'})
                 return False
 
+            def _streams(self, body=None):
+                """Passes a request for /streams/... on to the collector's own page."""
+                if self.path == "/streams":
+                    return self._send(302, "", "text/plain", {"Location": "/streams/"})
+                request = urllib.request.Request(dashboard.streams_url + self.path[len("/streams"):], data=body,
+                                                 method="POST" if body is not None else "GET")
+                for name in ("Content-Type", "X-Solrex-Token"):
+                    if self.headers.get(name):
+                        request.add_header(name, self.headers[name])
+                try:
+                    with urllib.request.urlopen(request, timeout=20) as answer:
+                        return self._send(answer.status, answer.read(), answer.headers.get("Content-Type", "text/plain").split(";")[0])
+                except urllib.error.HTTPError as error:
+                    return self._send(error.code, error.read(), (error.headers.get("Content-Type") or "text/plain").split(";")[0])
+                except (OSError, ValueError):
+                    if self.path == "/streams/":
+                        return self._send(200, NO_COLLECTOR, "text/html")
+                    return self._send(502, {"ok": False, "text": "the collector does not answer"})
+
             def do_GET(self):
                 if not self._allowed():
                     return
+                if dashboard.streams_url and (self.path == "/streams" or self.path.startswith("/streams/")):
+                    return self._streams()
                 url = urlparse(self.path)
                 if url.path == "/":
                     self._send(200, PAGE, "text/html")
@@ -135,6 +160,9 @@ class Dashboard:
             def do_POST(self):
                 if not self._allowed():
                     return
+                if dashboard.streams_url and self.path.startswith("/streams/"):
+                    length = min(int(self.headers.get("Content-Length", "0") or 0), 200000)
+                    return self._streams(self.rfile.read(length))     # the collector checks its own page token
                 if not hmac.compare_digest(self.headers.get("X-Solrex-Token", ""), dashboard.token):
                     return self._send(403, {"ok": False, "text": "reload the page and try again"})
                 try:
@@ -226,7 +254,14 @@ class Dashboard:
             brokers[which] = now
         return dict(token=self.token, vessel=agent.vessel, version=__version__, now=int(time.time()),
                     status=agent.snapshot(), brokers=brokers, clients=agent.clients_list(),
-                    clients_count=agent.clients_count, trace_seq=agent.trace.seq)
+                    clients_count=agent.clients_count, trace_seq=agent.trace.seq, streams=bool(self.streams_url))
+
+
+NO_COLLECTOR = """<!doctype html><html><head><meta charset="utf-8"><title>SOLREX data streams</title>
+<style>body{margin:0;background:#0b1420;color:#e6edf5;font:15px/1.5 -apple-system,"Segoe UI",Roboto,Arial,sans-serif;display:grid;place-items:center;height:100vh}
+div{max-width:520px;padding:28px;border:1px solid #22344b;border-radius:14px;background:#121e2e}a{color:#4db3ff}p{color:#8fa3ba}</style></head><body><div>
+<h2 style="margin-top:0">The collector does not answer</h2><p>The Data streams page belongs to the collector (service <code>solrex-collector</code>).
+It is not installed or not running on this server.</p><a href="/">Back to the overview</a></div></body></html>"""
 
 
 PAGE = r"""<!doctype html>
@@ -238,7 +273,7 @@ PAGE = r"""<!doctype html>
 header{display:flex;align-items:center;gap:16px;padding:14px 22px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:5;flex-wrap:wrap}
 h1{font-size:16px;margin:0;font-weight:650;letter-spacing:.02em}.logo{height:24px;display:block}h1 span{color:var(--dim);font-weight:400}
 nav{display:flex;gap:4px;margin-left:auto}nav button{background:none;border:1px solid transparent;color:var(--dim);padding:7px 14px;border-radius:8px;font:inherit;cursor:pointer}
-nav button.on{color:var(--text);background:var(--panel);border-color:var(--line)}
+nav button.on{color:var(--text);background:var(--panel);border-color:var(--line)}nav a{color:var(--dim);padding:7px 14px;border-radius:8px;text-decoration:none;border:1px solid transparent}
 main{padding:20px 22px;max-width:1280px;margin:0 auto}section{display:none}section.on{display:block}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:14px}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 18px}
@@ -259,7 +294,7 @@ button.b{background:#1b2c42;border:1px solid var(--line);color:var(--text);paddi
 .chip{cursor:pointer;user-select:none}.chip.off{opacity:.35}.wrap{overflow-x:auto}.note{color:var(--dim);font-size:12.5px;margin-top:10px}
 </style></head><body>
 <header><img src="/logo.png" alt="SOLREX" class="logo"><h1>Link <span id="vessel"></span></h1><span class="tag" id="ver"></span><span class="sub" id="clock" style="margin:0"></span>
-<nav><button data-tab="overview" class="on">Overview</button><button data-tab="mqtt">MQTT settings</button><button data-tab="trace">Trace</button></nav></header>
+<nav><button data-tab="overview" class="on">Overview</button><button data-tab="mqtt">MQTT settings</button><button data-tab="trace">Trace</button><a href="/streams/" id="streamstab">Data streams</a></nav></header>
 <main>
 <section id="overview" class="on">
  <div class="grid" id="cards"></div>
@@ -281,7 +316,8 @@ button.b{background:#1b2c42;border:1px solid var(--line);color:var(--text);paddi
 const $=s=>document.querySelector(s),esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 let token="",trace=[],seq=0,off=new Set(),formsDone=false;
 const KINDS=["link","broker","client","ssh","action","watchdog","grant","settings","dashboard","note"];
-document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>{document.querySelectorAll("nav button,section").forEach(e=>e.classList.remove("on"));b.classList.add("on");$("#"+b.dataset.tab).classList.add("on")});
+document.querySelectorAll("nav button").forEach(b=>b.onclick=()=>{document.querySelectorAll("nav button,section").forEach(e=>e.classList.remove("on"));b.classList.add("on");$("#"+b.dataset.tab).classList.add("on");history.replaceState(null,"","#"+b.dataset.tab)});
+{const h=document.querySelector(`nav button[data-tab="${location.hash.slice(1)}"]`);if(h)h.click()}
 const span=s=>{s=Math.max(0,Math.floor(s));const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return d?`${d}d ${h}h`:h?`${h}h ${m}m`:m?`${m}m`:`${s}s`};
 const size=n=>{const u=["B","KB","MB","GB","TB"];let i=0;while(n>=1024&&i<4){n/=1024;i++}return n.toFixed(i>1?1:0)+" "+u[i]};
 const when=ts=>{const d=new Date(ts*1000),p=n=>String(n).padStart(2,"0");return `${d.getUTCFullYear()}-${p(d.getUTCMonth()+1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}`};
@@ -329,7 +365,7 @@ document.querySelectorAll(".chip").forEach(c=>c.onclick=()=>{off.has(c.dataset.k
 $("#q").oninput=drawTrace;
 $("#nadd").onclick=async()=>{const t=$("#ntext").value.trim();if(!t)return;await post("/api/note",{text:t,by:$("#nby").value});$("#ntext").value="";tick()};
 $("#ntext").onkeydown=e=>{if(e.key=="Enter")$("#nadd").click()};
-async function tick(){try{const s=await(await fetch("/api/state")).json();token=s.token;$("#vessel").textContent="· "+s.vessel;$("#ver").textContent="version "+s.version;$("#clock").textContent="";overview(s);forms(s);
+async function tick(){try{const s=await(await fetch("/api/state")).json();token=s.token;$("#vessel").textContent="· "+s.vessel;$("#ver").textContent="version "+s.version;$("#clock").textContent="";overview(s);forms(s);$("#streamstab").style.display=s.streams?"":"none";
   if(s.trace_seq<seq){trace=[];seq=0}
   if(s.trace_seq>seq){const n=await(await fetch("/api/trace?since="+seq)).json();trace=trace.concat(n);if(n.length)seq=n[n.length-1].seq;drawTrace()}
  }catch(e){$("#clock").innerHTML='<span class="bad">no answer from the Link – it may be restarting</span>'}}

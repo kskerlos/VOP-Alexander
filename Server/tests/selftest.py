@@ -1,0 +1,323 @@
+#!/usr/bin/env python3
+"""Self-test of the whole chain on one machine, with the test broker. Needs no network and no ship.
+    python3 tests/selftest.py
+"""
+import configparser
+import functools
+import json
+import operator
+import os
+import pty
+import socket
+import sys
+import tempfile
+import threading
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+from minibroker import Broker  # noqa: E402
+from solrex.collector import Collector  # noqa: E402
+from solrex.mqtt import MQTTClient  # noqa: E402
+
+results = []
+
+
+def check(name, ok, detail=""):
+    results.append(ok)
+    print("%s  %s%s" % ("PASS" if ok else "FAIL", name, ("   [%s]" % detail) if detail and not ok else ""), flush=True)
+
+
+def wait(condition, seconds=8):
+    end = time.time() + seconds
+    while time.time() < end:
+        if condition():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def nm(body):
+    return ("$%s*%02X\r\n" % (body, functools.reduce(operator.xor, body.encode(), 0))).encode()
+
+
+def free_port(kind=socket.SOCK_STREAM):
+    s = socket.socket(socket.AF_INET, kind)
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+tmp = tempfile.mkdtemp(prefix="solrex-test-")
+broker = Broker()
+seen = {}
+order = []
+
+
+def on_message(topic, payload, retain):
+    seen[topic] = payload
+    order.append(topic)
+
+
+watcher = MQTTClient("127.0.0.1", broker.port, client_id="watcher")
+watcher.on_message = on_message
+watcher.subscribe("#", qos=1)
+watcher.start()
+watcher.wait_connected()
+
+# ------------------------------------------------------------------ 1. MQTT client
+print("\n1. MQTT client")
+a = MQTTClient("127.0.0.1", broker.port, client_id="a", will=("t/will", b"gone", True)).start()
+a.wait_connected()
+a.publish("t/q0", b"zero")
+a.publish("t/q1", b"one", qos=1)
+a.publish("t/keep", b"kept", qos=1, retain=True)
+check("publish QoS 0 and QoS 1 arrive", wait(lambda: seen.get("t/q0") == b"zero" and seen.get("t/q1") == b"one"))
+check("QoS 1 is acknowledged", wait(lambda: a.pending() == 0))
+late = {}
+b = MQTTClient("127.0.0.1", broker.port, client_id="b")
+b.on_message = lambda t, p, r: late.update({t: (p, r)})
+b.subscribe("t/keep")
+b.start()
+check("retained message reaches a late subscriber", wait(lambda: late.get("t/keep") == (b"kept", True)))
+a._sock.shutdown(socket.SHUT_RDWR)      # cut this client's link only (the subscriber stays connected)
+for i in range(20):
+    a.publish("t/order", b"%d" % i, qos=1)
+got = []
+watcher.on_message = lambda t, p, r: (got.append(int(p)) if t == "t/order" else on_message(t, p, r))
+check("reconnect: all QoS 1 messages arrive after the link drops", wait(lambda: len(set(got)) == 20, 12), str(got))
+check("reconnect: messages keep their order", [x for i, x in enumerate(got) if x not in got[:i]] == list(range(20)), str(got))
+watcher.on_message = on_message
+wait(lambda: a.connected.is_set())
+seen.pop("t/will", None)
+a._close()          # die without DISCONNECT
+check("last will is published when a client dies", wait(lambda: seen.get("t/will") == b"gone"))
+a.stop()
+b.stop()
+
+# ------------------------------------------------------------------ 2. collector
+print("\n2. NMEA collector")
+gps_port, gps2_port, wind_port, fwd_port = free_port(socket.SOCK_DGRAM), free_port(socket.SOCK_DGRAM), free_port(socket.SOCK_DGRAM), free_port()
+gyro_server = socket.socket()
+gyro_server.bind(("127.0.0.1", 0))
+gyro_server.listen(1)
+master, slave = pty.openpty()
+cfg = configparser.ConfigParser(interpolation=None)
+cfg.read_dict({
+    "vessel": {"key": "testship"},
+    "broker": {"host": "127.0.0.1", "port": str(broker.port)},
+    "collector": {"stale_seconds": "2", "publish_interval": "0.2", "raw_log_dir": os.path.join(tmp, "nmea"),
+                  "forward_tcp_port": str(fwd_port), "forward_bind": "127.0.0.1", "streams_file": os.path.join(tmp, "streams", "streams.json")},
+    "web": {"bind": "127.0.0.1", "port": "0"},
+    "nmea:gps1": {"type": "udp", "bind": "127.0.0.1", "port": str(gps_port), "roles": "position,motion,time", "priority": "1"},
+    "nmea:gps2": {"type": "udp", "bind": "127.0.0.1", "port": str(gps2_port), "roles": "position,motion,time", "priority": "2"},
+    "nmea:gyro1": {"type": "tcp", "host": "127.0.0.1", "port": str(gyro_server.getsockname()[1]), "roles": "heading"},
+    "nmea:wind1": {"type": "udp", "bind": "127.0.0.1", "port": str(wind_port), "roles": "wind", "priority": "1"},
+    "nmea:wind2": {"type": "serial", "device": os.ttyname(slave), "baud": "4800", "roles": "wind", "priority": "2"},
+})
+collector = Collector(cfg)
+threading.Thread(target=collector.run, daemon=True).start()
+gyro, _ = gyro_server.accept()
+udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+check("sources come up (UDP, TCP, serial)", wait(lambda: all(s.connected for s in collector.sources)),
+      str([(s.label, s.detail) for s in collector.sources]))
+reader = socket.create_connection(("127.0.0.1", fwd_port))
+reader.settimeout(3)
+time.sleep(0.3)
+
+feeding = threading.Event()
+feeding.set()
+gps1_on = threading.Event()
+gps1_on.set()
+
+
+def feed():
+    while feeding.is_set():
+        if gps1_on.is_set():
+            udp.sendto(nm("GPRMC,123519.00,A,2128.2000,N,03906.0000,E,12.0,340.0,091226,3.1,E,A")
+                       + nm("GPGGA,123519.00,2128.2000,N,03906.0000,E,1,09,0.9,12.0,M,10.0,M,,"), ("127.0.0.1", gps_port))
+        udp.sendto(nm("GPRMC,123519.00,A,2128.2100,N,03906.0100,E,11.9,341.0,091226,3.1,E,A"), ("127.0.0.1", gps2_port))
+        gyro.sendall(nm("HEHDT,339.5,T") + nm("HEROT,-2.5,A"))
+        udp.sendto(nm("WIMWV,045.0,R,12.5,N,A") + nm("WIMWD,030.0,T,027.0,M,11.0,N,5.7,M"), ("127.0.0.1", wind_port))
+        os.write(master, nm("WIMWV,050.0,R,6.0,M,A"))
+        udp.sendto(b"$GPRMC,123519,A,2128.2000,N*00\r\n" + b"rubbish\r\n", ("127.0.0.1", gps_port))   # bad checksum, noise
+        time.sleep(0.1)
+
+
+threading.Thread(target=feed, daemon=True).start()
+
+
+def js(topic):
+    try:
+        return json.loads(seen[topic])
+    except (KeyError, ValueError):
+        return {}
+
+
+check("position from GPS (nav/position)", wait(lambda: js("testship/nav/position").get("lat") == 21.47
+                                                and js("testship/nav/position").get("lon") == 39.1), str(js("testship/nav/position")))
+check("selected source is the first-priority GPS", js("testship/nav/position").get("source") == "gps1")
+check("speed and course (nav/motion)", wait(lambda: js("testship/nav/motion").get("sog_kn") == 12.0 and js("testship/nav/motion").get("cog_true") == 340.0))
+check("UTC time (nav/time)", wait(lambda: js("testship/nav/time").get("utc") == "2026-12-09T12:35:19.00Z"), str(js("testship/nav/time")))
+check("heading and rate of turn from the gyro over TCP", wait(lambda: js("testship/nav/heading").get("true") == 339.5
+                                                               and js("testship/nav/heading").get("rot_dpm") == -2.5), str(js("testship/nav/heading")))
+check("GPS variation does not become the heading source", js("testship/nav/heading").get("source") == "gyro1")
+check("wind station 1 (UDP) is the selected wind", wait(lambda: js("testship/nav/wind").get("source") == "wind1"
+                                                         and js("testship/nav/wind").get("apparent_speed_kn") == 12.5
+                                                         and js("testship/nav/wind").get("direction_true") == 30.0), str(js("testship/nav/wind")))
+check("wind station 2 (serial) has its own topic, m/s converted to knots",
+      wait(lambda: js("testship/nmea/wind2/wind").get("apparent_speed_kn") == 11.663), str(js("testship/nmea/wind2/wind")))
+check("raw sentences are published per source", wait(lambda: seen.get("testship/nmea/raw/gyro1", b"").startswith(b"$HE")))
+gps1 = [s for s in collector.sources if s.label == "gps1"][0]
+check("bad checksum and noise are counted, not used", wait(lambda: gps1.bad_checksum > 0 and gps1.garbage > 0))
+try:
+    data = b""
+    while data.count(b"\n") < 6:
+        data += reader.recv(4096)
+    check("TCP forward port serves the sentences", b"$HEHDT" in data and b"$GPRMC" in data and b"*00" not in data)
+except OSError as error:
+    check("TCP forward port serves the sentences", False, str(error))
+check("status topic lists the sources", wait(lambda: js("testship/collector/status").get("sources", {}).get("wind2", {}).get("receiving") is True, 9),
+      str(js("testship/collector/status"))[:300])
+# ------------------------------------------------------------------ 3. data streams
+print("\n3. Data streams (page, Modbus, MQTT, traffic)")
+import struct  # noqa: E402
+import urllib.error  # noqa: E402
+import urllib.request  # noqa: E402
+from modbus_server import ModbusServer  # noqa: E402
+
+URL = "http://127.0.0.1:%d" % collector.web.port
+
+
+def http(path, body=None, token=None):
+    request = urllib.request.Request(URL + path, data=json.dumps(body).encode() if body is not None else None)
+    if token:
+        request.add_header("X-Solrex-Token", token)
+    try:
+        with urllib.request.urlopen(request, timeout=15) as answer:
+            data = answer.read()
+            return answer.status, (json.loads(data) if answer.headers.get("Content-Type", "").startswith("application/json") else data.decode("utf-8", "replace"))
+    except urllib.error.HTTPError as error:
+        return error.code, error.read().decode()
+
+
+def streams():
+    return {x["id"]: x for x in http("/api/state")[1]["streams"]}
+
+
+def traffic(identity):
+    return http("/api/traffic?id=%s&since=0" % identity)[1]
+
+
+code, page = http("/")
+check("the Data streams page is served, with the logo", code == 200 and "Data streams" in page and http("/logo.png")[0] == 200)
+state = http("/api/state")[1]
+token = state["token"]
+now = streams()
+check("NMEA sources from the configuration are listed as streams", all(n in now and now[n]["type"] == "nmea" and now[n]["fixed"] for n in ("gps1", "gyro1", "wind2"))
+      and now["gyro1"]["rx"] > 0 and now["gyro1"]["state"] == "connected", str(now.get("gyro1")))
+lines = traffic("gyro1")
+check("terminal of an NMEA stream shows its sentences, numbered and with UTC time",
+      any(l["dir"] == "rx" and l["text"].startswith("$HEHDT") for l in lines) and lines[-1]["n"] > lines[0]["n"] and lines[0]["t"].endswith("Z"), str(lines[-2:]))
+check("...and what was thrown away", any(l["dir"] == "err" and "bad checksum" in l["text"] for l in traffic("gps1")))
+check("a change without the page's token is refused", http("/api/stream", {"name": "x", "type": "mqtt"})[0] == 403)
+
+# --- Modbus
+plc = ModbusServer(holding={100: 1234, 101: 0xFFFE, 102: struct.unpack(">HH", struct.pack(">f", 23.5))[0], 103: 0}, inputs={16: 77}, coils={5: 1})
+code, answer = http("/api/stream", {"type": "modbus", "name": "Engine PLC", "host": "127.0.0.1", "port": plc.port, "unit": 1, "interval": 0.2,
+                                    "registers": "me1 rpm, holding, 100, u16, 0.1, rpm\ntemp, holding, 102, f32\nlevel, input, 16\nbilge alarm, coil, 5\nmissing, holding, 900"}, token=token)
+mb = answer.get("id")
+check("a Modbus stream is made from the page", answer.get("ok") and mb == "engine-plc", str(answer))
+check("Modbus values are published: scaled, float, input register, coil",
+      wait(lambda: js("testship/modbus/engine-plc/me1_rpm").get("value") == 123.4 and js("testship/modbus/engine-plc/temp").get("value") == 23.5
+           and js("testship/modbus/engine-plc/level").get("value") == 77 and js("testship/modbus/engine-plc/bilge_alarm").get("value") is True, 8),
+      str(js("testship/modbus/engine-plc/me1_rpm")))
+lines = traffic(mb)
+check("Modbus terminal: the question in hex, the answer in hex with its meaning, and the device's refusal",
+      any(l["dir"] == "tx" and "00 00 00 06 01 03 00 64 00 01" in l["text"] for l in lines)
+      and any(l["dir"] == "rx" and "me1_rpm = 123.4 rpm" in l["text"] for l in lines)
+      and any(l["dir"] == "err" and "illegal address" in l["text"] for l in lines), str(lines[-6:]))
+check("Modbus: only read functions were ever sent (1, 2, 3, 4)", set(plc.functions) <= {1, 2, 3, 4} and {1, 3, 4} <= set(plc.functions), str(set(plc.functions)))
+code, answer = http("/api/stream", {"type": "modbus", "name": "Bad", "host": "127.0.0.1", "registers": "x, holding"}, token=token)
+check("a mistake in the register list is explained, nothing is made", answer.get("ok") is False and "line 1" in answer.get("text", "") and "bad" not in streams(), str(answer))
+plc.holding[100] = 2000
+check("a changed register shows up", wait(lambda: js("testship/modbus/engine-plc/me1_rpm").get("value") == 200.0, 5))
+plc.close()
+check("Modbus server gone: the stream says so", wait(lambda: streams()[mb]["state"] in ("error", "connecting") , 8), str(streams()[mb]))
+
+# --- MQTT: one broker, shared by two streams with their own topics
+plant = Broker()
+code, answer = http("/api/broker", {"name": "Plant broker", "host": "127.0.0.1", "port": plant.port, "username": "collector", "password": "s3cret"}, token=token)
+check("a broker is made from the page", answer.get("ok") and answer.get("id") == "plant-broker", str(answer))
+http("/api/stream", {"type": "mqtt", "name": "Tank system", "broker": "plant-broker", "topics": "plant/tanks/#"}, token=token)
+http("/api/stream", {"type": "mqtt", "name": "Alarm panel", "broker": "plant-broker", "topics": "plant/alarms/+/state\nplant/alarms/summary", "republish": False}, token=token)
+check("two MQTT streams on it are connected", wait(lambda: streams().get("tank-system", {}).get("state") == "connected" and streams().get("alarm-panel", {}).get("state") == "connected", 8), str(streams().get("tank-system")))
+check("...over ONE shared connection to that broker", len(plant.clients) == 1, str(len(plant.clients)))
+device = MQTTClient("127.0.0.1", plant.port, client_id="device").start()
+device.wait_connected()
+device.publish("plant/tanks/fo1/level", "71.5")
+device.publish("plant/alarms/bilge/state", "ON")
+device.publish("plant/other/x", "ignored")
+check("each stream's terminal shows its own topics only",
+      wait(lambda: any("plant/tanks/fo1/level   71.5" in l["text"] for l in traffic("tank-system")) and any("plant/alarms/bilge/state   ON" in l["text"] for l in traffic("alarm-panel")), 6)
+      and not any("alarms" in l["text"] or "other" in l["text"] for l in traffic("tank-system")) and not any("tanks" in l["text"] for l in traffic("alarm-panel")))
+check("messages are copied to the on-board broker under <vessel>/ext/<stream>/...", wait(lambda: seen.get("testship/ext/tank-system/plant/tanks/fo1/level") == b"71.5", 5))
+check("...and not for a stream with copying switched off", "testship/ext/alarm-panel/plant/alarms/bilge/state" not in seen)
+state = http("/api/state")[1]
+check("stored broker passwords are never sent to the browser", "s3cret" not in json.dumps(state) and [b for b in state["brokers"] if b["id"] == "plant-broker"][0]["has_password"])
+code, answer = http("/api/broker/delete", {"id": "plant-broker"}, token=token)
+check("a broker that streams still use cannot be removed", answer.get("ok") is False and "Tank system" in answer.get("text", ""), str(answer))
+http("/api/stream", {"type": "mqtt", "name": "Local devices", "broker": "onboard", "topics": "devices/#\ntestship/nav/#"}, token=token)
+wait(lambda: streams().get("local-devices", {}).get("state") == "connected", 5)
+watcher.publish("devices/pump1/state", "running")
+check("a stream on the shared on-board broker reads its predefined topics", wait(lambda: any("devices/pump1/state   running" in l["text"] for l in traffic("local-devices")), 5), str(traffic("local-devices")[-3:]))
+check("...but never the collector's own output", not any("testship/nav" in l["text"] for l in traffic("local-devices")))
+
+# --- switch off, edit, remove, saved file
+http("/api/stream/enable", {"id": "tank-system", "enabled": False}, token=token)
+before = len(traffic("tank-system"))
+device.publish("plant/tanks/fo1/level", "70.0")
+time.sleep(0.6)
+check("a stream that is switched off reads nothing", streams()["tank-system"]["state"] == "off" and not any("70.0" in l["text"] for l in traffic("tank-system")), str(before))
+http("/api/stream/enable", {"id": "tank-system", "enabled": True}, token=token)
+code, answer = http("/api/stream", {"id": "tank-system", "name": "Tank system", "broker": "plant-broker", "topics": "plant/tanks/fo1/#"}, token=token)
+device.publish("plant/tanks/fw1/level", "55")
+device.publish("plant/tanks/fo1/level", "69.0")
+check("editing a stream changes its topics and keeps the terminal's history",
+      answer.get("ok") and wait(lambda: any("69.0" in l["text"] for l in traffic("tank-system")), 5)
+      and not any("fw1" in l["text"] for l in traffic("tank-system")) and any("71.5" in l["text"] for l in traffic("tank-system")))
+code, answer = http("/api/stream", {"type": "nmea", "name": "GPS 3", "transport": "udp", "bind": "127.0.0.1", "port": free_port(socket.SOCK_DGRAM), "roles": "position", "priority": 5}, token=token)
+gps3_port = streams()["gps-3"]["settings"]["port"]
+wait(lambda: streams()["gps-3"]["state"] == "connected", 5)
+udp.sendto(nm("GPGLL,2128.2000,N,03906.0000,E,123519,A"), ("127.0.0.1", gps3_port))
+check("an NMEA stream added on the page receives and decodes", wait(lambda: any("$GPGLL" in l["text"] for l in traffic("gps-3")) and js("testship/nmea/gps-3/position").get("lat") == 21.47, 6), str(streams().get("gps-3")))
+check("streams defined in the configuration file cannot be changed on the page", http("/api/stream/delete", {"id": "gps1"}, token=token)[1].get("ok") is False)
+saved_path = os.path.join(tmp, "streams", "streams.json")
+saved = json.load(open(saved_path))
+check("streams and brokers are saved (file only readable by the collector)",
+      {x["id"] for x in saved["streams"]} == {"engine-plc", "tank-system", "alarm-panel", "local-devices", "gps-3"} and saved["brokers"][0]["settings"]["password"] == "s3cret"
+      and oct(os.stat(saved_path).st_mode & 0o777) == "0o600", str([x["id"] for x in saved["streams"]]))
+http("/api/stream/delete", {"id": "alarm-panel"}, token=token)
+check("a removed stream is gone from the page and the file", "alarm-panel" not in streams() and "alarm-panel" not in {x["id"] for x in json.load(open(saved_path))["streams"]})
+check("status topic lists the streams", wait(lambda: js("testship/collector/status").get("streams", {}).get("engine-plc", {}).get("type") == "modbus", 8))
+device.stop()
+
+gps1_on.clear()
+check("GPS 1 silent: position switches to GPS 2", wait(lambda: js("testship/nav/position").get("source") == "gps2"
+                                                        and js("testship/nav/position").get("lat") == 21.4701667, 6), str(js("testship/nav/position")))
+gps1_on.set()
+check("GPS 1 back: position returns to GPS 1", wait(lambda: js("testship/nav/position").get("source") == "gps1", 6))
+feeding.clear()
+check("all silent: nav topics say valid = false", wait(lambda: all(js("testship/nav/" + g).get("valid") is False
+                                                                 for g in ("position", "motion", "heading", "wind", "time")), 8))
+collector.rawlog.flush()
+logs = os.listdir(os.path.join(tmp, "nmea"))
+text = open(os.path.join(tmp, "nmea", logs[0])).read() if logs else ""
+check("raw log on disk has every source", all((" %s $" % n) in text for n in ("gps1", "gps2", "gyro1", "wind1", "wind2")), str(logs))
+collector.stop.set()
+check("collector says offline when it stops", wait(lambda: js("testship/collector/status").get("online") is False))
+
+print("\n%d of %d checks passed" % (sum(results), len(results)))
+os._exit(0 if all(results) else 1)

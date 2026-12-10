@@ -7,7 +7,21 @@ release tag.
 |---|---|---|---|
 | SOLREX Link | `ServerLink/` | `link-v<version>` | Independent app on the vessel's Linux server: remote SSH over MQTT, monitor, watchdogs, remote restart, dashboard and trace |
 
-More parts (the server's collector, the VOP app) are added when they are ready for it.
+| Collector | `Server/` | `server-v<version>` | Collects the vessel's data streams (NMEA, Modbus, MQTT) on the server, publishes them on the on-board MQTT broker, and serves the Data streams page with a traffic terminal per stream |
+
+The VOP app is added when it is ready for it.
+
+## Update the server from your own computer
+
+Once `remote.sh` has run on the server (see below), everything else is done from far away:
+
+```
+./deploy.sh alexander
+```
+
+It sends the collector and the Link to the server over the remote SSH and installs both
+(`onboard.sh` runs there: collector, on-board broker on the first time, watchdogs, Link). It asks
+for the server password once.
 
 ## Rules of this repository
 

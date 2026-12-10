@@ -1,0 +1,123 @@
+# ALEXANDER – vessel server (SOLREX)
+
+Version 0.3.0 · 10 December 2026
+
+The Linux server on board is the place where all data and data streams of the vessel come
+together. This folder is everything that runs on it. Python 3 only, nothing to install from
+the internet (it has its own small MQTT client), so it installs and updates on a vessel
+with no connection.
+
+```
+instruments ──NMEA──▶  COLLECTOR  ──▶  MQTT broker on board  ──▶  VOP stations, later: history, alarms …
+ (GPS, gyro, wind)     (read only)      (Mosquitto, this server)
+                           └──▶ TCP 10110: all sentences for the existing VOP NMEA reader
+                           └──▶ raw log on disk, one file per day
+```
+
+## What is in the first version
+
+| Part | File | What it does |
+|---|---|---|
+| Collector | `solrex/collector.py` | NMEA 0183 inputs by UDP, TCP and serial; checks, decodes, selects the source, publishes |
+| NMEA | `solrex/nmea.py` | GPS: RMC GGA GNS GLL VTG ZDA · gyro: HDT THS HDG HDM ROT · wind: MWV MWD VWR VWT |
+| MQTT client | `solrex/mqtt.py` | MQTT 3.1.1, TLS, QoS 0/1, reconnect, last will |
+
+## Data streams
+
+A stream is one source of data. Three kinds:
+
+| Kind | What | The collector |
+|---|---|---|
+| NMEA | NMEA 0183 by UDP, TCP or serial | listens only |
+| Modbus | one Modbus TCP server (PLC, power management, alarm system …), polled | uses the read functions only (1, 2, 3, 4); there is no write code |
+| MQTT | topics on an MQTT broker | subscribes only |
+
+**Brokers are shared.** A broker is defined once; several MQTT streams use the same connection,
+each with its own predefined topics. The on-board broker is always there as "On-board broker", so
+devices that publish straight to it can be split into streams by topic too.
+
+**The page** (`Data streams` tab of the SOLREX Link dashboard, address `/streams/`): add, edit,
+switch off and remove streams and brokers, and open a **terminal per stream** that shows its
+traffic live – NMEA sentences, Modbus questions and answers in hex with their meaning, MQTT topics
+and payloads, and every error. Pause, clear, filter. Each line has a running number and UTC time.
+
+Streams made on the page are kept in `/var/lib/solrex/streams.json`; the NMEA sources written in
+`vessel.ini` are listed too and are changed there.
+
+Published by the new stream kinds:
+
+| Topic | Content |
+|---|---|
+| `alexander/modbus/<stream>/<name>` | `{ts, source, value, raw, unit}` retained, one per item read |
+| `alexander/ext/<stream>/<original topic>` | messages of an MQTT stream copied from another broker (can be switched off per stream) |
+
+Modbus items are written one per line: `name, kind, address, type, scale, unit`
+(kind: holding · input · coil · discrete; type: u16 · i16 · u32 · i32 · f32 · bit; addresses start at 0).
+
+## Topics (all start with the vessel key, here `alexander`)
+
+| Topic | Content |
+|---|---|
+| `alexander/nav/position` | lat, lon, fix, satellites, hdop — from the selected GPS |
+| `alexander/nav/motion` | sog_kn, cog_true, cog_magnetic |
+| `alexander/nav/time` | utc |
+| `alexander/nav/heading` | true, magnetic, variation, rot_dpm — from the selected gyro |
+| `alexander/nav/wind` | apparent_angle, apparent_speed_kn, true_angle, true_speed_kn, direction_true, ground_speed_kn |
+| `alexander/nmea/<source>/<group>` | the same values of one source alone (every wind station has its own) |
+| `alexander/nmea/raw/<source>` | every valid sentence as received |
+| `alexander/collector/status` | health: each source connected / receiving / counters; `online:false` if the collector dies |
+
+The `nav/…` and `nmea/<source>/…` topics are retained JSON with `ts`, `source`, and in `nav` a
+`valid` flag. A new subscriber gets the current state at once. When the selected source is
+silent for `stale_seconds` the next source by priority takes over; when none is left the topic
+says `valid:false`. Speeds are in knots, angles in degrees.
+
+The collector never sends anything to an instrument: serial ports are opened read-only, TCP
+links are closed for sending, UDP is only listened to.
+
+## Install on the server (Ubuntu)
+
+This server is also the local MQTT broker (Mosquitto, port 1883 on the vessel LAN). `setup-broker.sh`
+creates three users: `collector` (writes), `vop` (VOP stations, read only), `link` (SOLREX Link, read only).
+
+```
+sudo ./install.sh
+sudo ./tools/setup-broker.sh          # this server is the MQTT broker on board: Mosquitto, users, passwords
+sudo nano /etc/solrex/vessel.ini      # NMEA sources
+sudo systemctl restart solrex-collector
+solrex-watch                          # see the topics live
+```
+
+Places: program `/opt/solrex/current` (a link to `/opt/solrex/releases/<date>-<version>`),
+configuration `/etc/solrex/vessel.ini`, logs `/var/log/solrex`, service `solrex-collector`
+(user `solrex`).
+
+## Remote access, monitoring, watchdogs
+
+Not in this folder. They are a separate, independent app: **SOLREX Link** (`../ServerLink`).
+The Link watches the collector from the outside (unit, port 10110, status topic) and restarts it.
+
+## Updates
+
+```
+./tools/push-update.sh alexander             # self-test, send, install as a new release, restart
+./tools/push-update.sh alexander --rollback  # back to the release before
+```
+
+Every update is a new folder under `/opt/solrex/releases`; the last five are kept. A release
+that does not load is not switched on. The configuration is not touched. The update travels
+over the remote SSH of SOLREX Link, which is not touched by it.
+
+## Test without a ship
+
+```
+python3 tests/selftest.py                    # 53 checks: MQTT, collector, failover, data streams
+python3 tests/minibroker.py 1883             # small test broker (tests only – on board use Mosquitto)
+python3 tools/nmea-sim.py                    # GPS, gyro and two wind stations off Jeddah by UDP
+python3 -m solrex.collector --config config/alexander.ini
+```
+
+## Not in this version
+
+- NMEA 2000, AIS decoding (AIS sentences are passed on raw), Modbus RTU (serial), Modbus writing (by design)
+- history database; the VOP app reading from MQTT (it can already read TCP 10110)

@@ -11,8 +11,10 @@ if [ "${2:-}" = "--rollback" ]; then
     ssh -t "$HOST" 'sudo /opt/solrex-link/current/install.sh --rollback'
     exit 0
 fi
-echo "self-test before sending..."
-( cd "$HERE" && python3 tests/selftest.py >/dev/null 2>&1 ) || { echo "self-test FAILED - nothing sent"; exit 1; }
+if [ "$(uname)" = Linux ]; then      # the self-test needs Linux; on a Mac the release was tested before it was published
+    echo "self-test before sending..."
+    ( cd "$HERE" && python3 tests/selftest.py >/dev/null 2>&1 ) || { echo "self-test FAILED - nothing sent"; exit 1; }
+fi
 echo "sending SOLREX Link $(cat "$HERE/VERSION") to $HOST..."
 COPYFILE_DISABLE=1 tar -C "$HERE" --exclude __pycache__ --exclude '.DS_Store' -czf - solrexlink tools systemd config tests VERSION install.sh README.md \
     | ssh "$HOST" 'rm -rf ~/solrex-link-update && mkdir -p ~/solrex-link-update && tar -xzf - -C ~/solrex-link-update'

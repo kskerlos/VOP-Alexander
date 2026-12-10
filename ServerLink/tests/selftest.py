@@ -416,6 +416,37 @@ check("trace has the client events and the wrong dashboard password",
       and any(e["kind"] == "dashboard" and e["event"] == "wrong password" for e in trace_now))
 code, text = http("/api/trace.csv")
 check("trace downloads as CSV", code == 200 and text.startswith("n,\"time (UTC, vessel clock)\",stopwatch s,kind,event,who,detail") and "GPS 1 checked" in text)
+check("no collector on the server: /streams/ says so", "collector does not answer" in http("/streams/")[1] and http("/streams/api/state")[0] == 502)
+from http.server import BaseHTTPRequestHandler, HTTPServer  # noqa: E402
+
+
+class FakeCollector(BaseHTTPRequestHandler):
+    def log_message(self, *_a):
+        pass
+
+    def _answer(self, text):
+        data = text.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        self._answer(json.dumps({"path": self.path}))
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
+        self._answer(json.dumps({"path": self.path, "body": json.loads(body), "token": self.headers.get("X-Solrex-Token")}))
+
+
+fake = HTTPServer(("127.0.0.1", 0), FakeCollector)
+threading.Thread(target=fake.serve_forever, daemon=True).start()
+agent.dashboard.streams_url = "http://127.0.0.1:%d" % fake.server_address[1]
+check("/streams/ is passed on to the collector's page, behind the dashboard password",
+      http("/streams/api/traffic?id=x&since=3")[1] == {"path": "/api/traffic?id=x&since=3"} and http("/streams/api/state", password=None)[0] == 401)
+code, answer = http("/streams/api/stream", {"name": "n"}, token="collector-token")
+check("...changes too, with the collector's own page token", answer == {"path": "/api/stream", "body": {"name": "n"}, "token": "collector-token"}, str(answer))
 code, answer = http("/api/mqtt/test", {"which": "remote", "host": "127.0.0.1", "port": shore.port, "tls": False}, token=token)
 check("test connection: working settings pass", code == 200 and answer["ok"], str(answer))
 dead = socket.socket()

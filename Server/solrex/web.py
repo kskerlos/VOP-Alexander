@@ -1,0 +1,250 @@
+"""The collector's page: Data streams.
+
+Lists every stream and broker, lets you add, change, switch off and remove them, and opens a
+terminal per stream that shows its traffic live. Served by the collector itself.
+
+By default it listens on 127.0.0.1 only and SOLREX Link's dashboard shows it under /streams/
+(one address, one password). With a password in [web] it can also be reached directly.
+"""
+import base64
+import hmac
+import json
+import logging
+import os
+import secrets
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
+
+from . import __version__
+from .streams import Invalid
+
+log = logging.getLogger("web")
+ASSETS = {"/logo.png": "solrex-logo.png", "/mark.png": "solrex-mark.png"}
+
+
+class Web:
+    def __init__(self, collector, section):
+        self.collector = collector
+        get = (lambda k, d: section.get(k, d)) if section is not None else (lambda k, d: d)
+        self.password = str(get("password", "")).strip()
+        bind = str(get("bind", "127.0.0.1")).strip()
+        if not self.password and bind not in ("127.0.0.1", "localhost"):
+            log.warning("[web] has no password: the page is only reachable on the server itself (127.0.0.1)")
+            bind = "127.0.0.1"
+        self.token = secrets.token_hex(16)
+        web = self
+
+        class Handler(BaseHTTPRequestHandler):
+            server_version = "SOLREXCollector/" + __version__
+
+            def log_message(self, *_args):
+                pass
+
+            def _send(self, code, body, kind="application/json", extra=None):
+                data = body if isinstance(body, bytes) else (json.dumps(body) if kind == "application/json" else body).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", kind + ("; charset=utf-8" if "text" in kind or "json" in kind else ""))
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store" if kind != "image/png" else "max-age=86400")
+                for name, value in (extra or {}).items():
+                    self.send_header(name, value)
+                self.end_headers()
+                self.wfile.write(data)
+
+            def _allowed(self):
+                if not web.password:
+                    return True
+                header = self.headers.get("Authorization", "")
+                if header.startswith("Basic "):
+                    try:
+                        given = base64.b64decode(header[6:]).decode("utf-8").partition(":")[2]
+                    except (ValueError, UnicodeDecodeError):
+                        given = ""
+                    if hmac.compare_digest(given.encode(), web.password.encode()):
+                        return True
+                    time.sleep(1)
+                self._send(401, "password needed", "text/plain", {"WWW-Authenticate": 'Basic realm="SOLREX collector"'})
+                return False
+
+            def do_GET(self):
+                if not self._allowed():
+                    return
+                url = urlparse(self.path)
+                if url.path == "/":
+                    self._send(200, PAGE, "text/html")
+                elif url.path in ASSETS:
+                    try:
+                        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", ASSETS[url.path]), "rb") as handle:
+                            self._send(200, handle.read(), "image/png")
+                    except OSError:
+                        self._send(404, "not found", "text/plain")
+                elif url.path == "/api/state":
+                    self._send(200, web.state())
+                elif url.path == "/api/traffic":
+                    query = parse_qs(url.query)
+                    stream = web.collector.streams.streams.get(query.get("id", [""])[0])
+                    try:
+                        since = int(query.get("since", ["0"])[0])
+                    except ValueError:
+                        since = 0
+                    self._send(200, stream.traffic.since(since) if stream else [])
+                else:
+                    self._send(404, "not found", "text/plain")
+
+            def do_POST(self):
+                if not self._allowed():
+                    return
+                if not hmac.compare_digest(self.headers.get("X-Solrex-Token", ""), web.token):
+                    return self._send(403, {"ok": False, "text": "reload the page and try again"})
+                try:
+                    length = min(int(self.headers.get("Content-Length", "0")), 200000)
+                    body = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
+                    if not isinstance(body, dict):
+                        raise ValueError
+                except (ValueError, UnicodeDecodeError):
+                    return self._send(400, {"ok": False, "text": "request not readable"})
+                manager = web.collector.streams
+                try:
+                    if self.path == "/api/stream":
+                        return self._send(200, {"ok": True, "id": manager.put_stream(body)})
+                    if self.path == "/api/stream/delete":
+                        manager.delete_stream(str(body.get("id", "")))
+                    elif self.path == "/api/stream/enable":
+                        manager.enable_stream(str(body.get("id", "")), bool(body.get("enabled")))
+                    elif self.path == "/api/broker":
+                        return self._send(200, {"ok": True, "id": manager.put_broker(body)})
+                    elif self.path == "/api/broker/delete":
+                        manager.delete_broker(str(body.get("id", "")))
+                    else:
+                        return self._send(404, {"ok": False, "text": "not found"})
+                    return self._send(200, {"ok": True})
+                except Invalid as error:
+                    return self._send(200, {"ok": False, "text": str(error)})
+                except OSError as error:
+                    return self._send(200, {"ok": False, "text": "cannot save: %s" % error})
+
+        self.server = ThreadingHTTPServer((bind, int(get("port", "8788"))), Handler)
+        self.server.daemon_threads = True
+        self.port = self.server.server_address[1]
+        self.address = "%s:%d" % (bind, self.port)
+
+    def start(self):
+        threading.Thread(target=self.server.serve_forever, name="web", daemon=True).start()
+        log.info("data streams page on http://%s", self.address)
+
+    def state(self):
+        c = self.collector
+        out = c.streams.summary()
+        out.update(token=self.token, vessel=c.key, version=__version__, utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                   running_s=int(time.monotonic() - c.streams.started))
+        return out
+
+
+PAGE = r"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SOLREX data streams</title><link rel="icon" type="image/png" href="mark.png">
+<style>
+:root{--bg:#0b1420;--panel:#121e2e;--line:#22344b;--text:#e6edf5;--dim:#8fa3ba;--accent:#4db3ff;--ok:#3ecf8e;--warn:#f5b942;--bad:#ff6b6b;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+header{display:flex;align-items:center;gap:16px;padding:14px 22px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:5;flex-wrap:wrap}
+.logo{height:24px;display:block}h1{font-size:16px;margin:0;font-weight:650}h1 span{color:var(--dim);font-weight:400}
+nav{display:flex;gap:4px;margin-left:auto}nav a{color:var(--dim);padding:7px 14px;border-radius:8px;text-decoration:none;border:1px solid transparent}nav a.on{color:var(--text);background:var(--panel);border-color:var(--line)}
+main{padding:20px 22px;max-width:1280px;margin:0 auto}h2{font-size:11.5px;text-transform:uppercase;letter-spacing:.09em;color:var(--dim);margin:22px 0 10px;font-weight:600;display:flex;align-items:center;gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 18px;margin-bottom:10px}
+.row{display:flex;align-items:center;gap:14px;flex-wrap:wrap}.name{font-size:16px;font-weight:650}.sub{color:var(--dim);font-size:13px;word-break:break-word}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--dim);flex:none}.dot.ok{background:var(--ok)}.dot.bad{background:var(--bad)}.dot.warn{background:var(--warn)}
+.tag{display:inline-block;font-size:11.5px;padding:1px 9px;border-radius:20px;border:1px solid var(--line);color:var(--dim);white-space:nowrap;text-transform:uppercase;letter-spacing:.05em}
+.t-nmea{color:#7fd6c2;border-color:#2c5a51}.t-modbus{color:#ffa36b;border-color:#70452a}.t-mqtt{color:#c9a6ff;border-color:#4b3b73}
+.nums{display:flex;gap:18px;margin-left:auto;font-size:13px;color:var(--dim)}.nums b{color:var(--text);font-weight:600;font-family:var(--mono)}
+button,.b{background:#1b2c42;border:1px solid var(--line);color:var(--text);padding:7px 13px;border-radius:8px;font:inherit;cursor:pointer}button.p{background:var(--accent);border-color:var(--accent);color:#04121f;font-weight:600}
+button.s{padding:5px 10px;font-size:13px}button.on{border-color:var(--accent);color:var(--accent)}button.d{color:var(--bad)}button:disabled{opacity:.5}
+.term{margin-top:12px;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:#060b12}
+.bar{display:flex;gap:8px;align-items:center;padding:7px 10px;background:#0d1826;border-bottom:1px solid var(--line);flex-wrap:wrap}.bar input:not([type=checkbox]){background:#060b12;border:1px solid var(--line);color:var(--text);border-radius:6px;padding:5px 9px;font:inherit;width:210px}
+.out{height:300px;overflow:auto;font:12.5px/1.5 var(--mono);padding:8px 10px;white-space:pre-wrap;word-break:break-all}
+.out div{display:flex;gap:10px}.out .n{color:#4a5d75;flex:none;width:52px;text-align:right}.out .t{color:#5d7390;flex:none}.out .d{flex:none;width:18px;text-align:center}
+.rx .d{color:var(--ok)}.tx .d{color:var(--accent)}.err{color:var(--bad)}.info{color:var(--warn)}.out .x{flex:1}
+dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:14px;padding:22px;width:min(620px,94vw)}dialog::backdrop{background:rgba(3,8,14,.7)}
+dialog h3{margin:0 0 4px;font-size:17px}label{display:block;font-size:12px;color:var(--dim);margin:12px 0 4px}
+input[type=text],input[type=password],input[type=number],select,textarea{width:100%;background:#0d1826;border:1px solid var(--line);color:var(--text);border-radius:8px;padding:9px 11px;font:inherit}
+textarea{font:12.5px/1.5 var(--mono);min-height:130px;resize:vertical}.two{display:flex;gap:12px}.two>div{flex:1}.check{display:flex;align-items:center;gap:8px;margin-top:12px;color:var(--text);font-size:13.5px}
+.msg{min-height:20px;margin-top:10px;font-size:13.5px;color:var(--bad)}.hint{color:var(--dim);font-size:12.5px;margin-top:5px}.empty{color:var(--dim);padding:6px 0}
+</style></head><body>
+<header><img src="logo.png" alt="SOLREX" class="logo"><h1>Data streams <span id="vessel"></span></h1><span class="tag" id="ver" style="text-transform:none"></span><span class="sub" id="clock"></span>
+<nav id="nav"></nav></header>
+<main>
+<h2>Streams <span style="flex:1"></span><button class="s" data-add="nmea">+ NMEA</button><button class="s" data-add="modbus">+ Modbus</button><button class="s" data-add="mqtt">+ MQTT</button></h2>
+<div id="streams"></div>
+<h2>MQTT brokers <span style="flex:1"></span><button class="s" id="addbroker">+ Broker</button></h2>
+<div id="brokers"></div>
+<div class="hint">A broker is defined once and shared: each MQTT stream takes its own topics from it. The collector only reads from streams: Modbus is polled with read functions only, MQTT is subscribed only.</div>
+</main>
+<dialog id="dlg"><form method="dialog" id="form"></form></dialog>
+<script>
+const $=s=>document.querySelector(s),esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+let token="",state=null,open={},built="";
+if(location.pathname.startsWith("/streams"))$("#nav").innerHTML='<a href="/">Overview</a><a href="/#mqtt">MQTT settings</a><a href="/#trace">Trace</a><a class="on" href="/streams/">Data streams</a>';
+const span=s=>{s=Math.max(0,Math.floor(s));const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return d?`${d}d ${h}h`:h?`${h}h ${m}m`:m?`${m}m`:`${s}s`};
+async function post(path,body){const r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json","X-Solrex-Token":token},body:JSON.stringify(body)});return r.json()}
+const dot=s=>s.state=="connected"?"ok":s.state=="off"||s.state=="stopped"?"":s.state=="error"?"bad":"warn";
+function numbers(s){return `<span>in <b>${s.rx}</b></span>${s.type=="modbus"?`<span>out <b>${s.tx}</b></span>`:""}<span>errors <b>${s.errors}</b></span><span><b>${s.rate}</b>/s</span><span>last ${s.age_s==null?"<b>never</b>":"<b>"+(s.age_s<100?s.age_s.toFixed(1)+" s":span(s.age_s))+"</b> ago"}</span>`}
+function draw(){const s=state,key=JSON.stringify(s.streams.map(x=>[x.id,x.name,x.type,x.fixed,x.enabled]))+JSON.stringify(s.brokers.map(b=>[b.id,b.name,b.fixed,b.target,b.streams]));
+ if(key!=built){built=key;
+  $("#streams").innerHTML=s.streams.length?s.streams.map(x=>`<div class="card" id="s-${esc(x.id)}"><div class="row"><span class="dot"></span><span class="name">${esc(x.name)}</span><span class="tag t-${x.type}">${x.type}</span>
+   <span class="sub tg"></span><span class="nums"></span>
+   <button class="s mon" data-id="${esc(x.id)}">Monitor</button>${x.fixed?'<span class="sub">vessel.ini</span>':`<button class="s en" data-id="${esc(x.id)}"></button><button class="s ed" data-id="${esc(x.id)}">Edit</button><button class="s d del" data-id="${esc(x.id)}">Remove</button>`}</div>
+   <div class="sub st" style="margin-top:4px"></div><div class="termbox"></div></div>`).join(""):'<div class="empty">No streams yet. Add one with the buttons above.</div>';
+  $("#brokers").innerHTML=s.brokers.map(b=>`<div class="card" id="b-${esc(b.id)}"><div class="row"><span class="dot"></span><span class="name">${esc(b.name)}</span><span class="sub tg"></span>
+   <span class="sub" style="margin-left:auto">${b.streams.length} stream${b.streams.length==1?"":"s"}</span>${b.fixed?'<span class="sub">vessel.ini</span>':`<button class="s bed" data-id="${esc(b.id)}">Edit</button><button class="s d bdel" data-id="${esc(b.id)}">Remove</button>`}</div><div class="sub st bad" style="margin-top:4px"></div></div>`).join("");
+  document.querySelectorAll(".mon").forEach(b=>b.onclick=()=>toggle(b.dataset.id));
+  document.querySelectorAll(".ed").forEach(b=>b.onclick=()=>streamForm(state.streams.find(x=>x.id==b.dataset.id)));
+  document.querySelectorAll(".del").forEach(b=>b.onclick=async()=>{if(confirm("Remove this stream?")){await post("api/stream/delete",{id:b.dataset.id});delete open[b.dataset.id];tick()}});
+  document.querySelectorAll(".en").forEach(b=>b.onclick=async()=>{const x=state.streams.find(y=>y.id==b.dataset.id);await post("api/stream/enable",{id:x.id,enabled:!x.enabled});tick()});
+  document.querySelectorAll(".bed").forEach(b=>b.onclick=()=>brokerForm(state.brokers.find(x=>x.id==b.dataset.id)));
+  document.querySelectorAll(".bdel").forEach(b=>b.onclick=async()=>{const r=await post("api/broker/delete",{id:b.dataset.id});if(!r.ok)alert(r.text);tick()});
+  for(const id in open)if(state.streams.find(x=>x.id==id))mount(id);else delete open[id];}
+ for(const x of s.streams){const c=$("#s-"+CSS.escape(x.id));if(!c)continue;c.querySelector(".dot").className="dot "+dot(x);c.querySelector(".tg").textContent=x.target;c.querySelector(".nums").innerHTML=numbers(x);
+  const st=c.querySelector(".st");st.textContent=x.state+(x.detail?" · "+x.detail:"");st.className="sub st"+(x.state=="error"?" err":"");const e=c.querySelector(".en");if(e)e.textContent=x.enabled?"Switch off":"Switch on";
+  c.querySelector(".mon").classList.toggle("on",!!open[x.id])}
+ for(const b of s.brokers){const c=$("#b-"+CSS.escape(b.id));if(!c)continue;c.querySelector(".dot").className="dot "+(b.connected?"ok":"bad");c.querySelector(".tg").textContent=b.target+(b.settings.username?" · user "+b.settings.username:"");c.querySelector(".st").textContent=b.connected?"":(b.error||"not connected")}}
+function toggle(id){if(open[id]){delete open[id];$("#s-"+CSS.escape(id)+" .termbox").innerHTML=""}else{open[id]={since:0,paused:false,filter:"",lines:[]};mount(id)}draw()}
+function mount(id){const box=$("#s-"+CSS.escape(id)+" .termbox"),o=open[id];
+ box.innerHTML=`<div class="term"><div class="bar"><button class="s pz">${o.paused?"Resume":"Pause"}</button><button class="s cl">Clear</button><input placeholder="Show only lines with…" value="${esc(o.filter)}"><label class="check" style="margin:0"><input type="checkbox" class="hx" ${o.raw===false?"":"checked"}> raw data</label><span class="sub cnt" style="margin-left:auto"></span></div><div class="out"></div></div>`;
+ box.querySelector(".pz").onclick=e=>{o.paused=!o.paused;e.target.textContent=o.paused?"Resume":"Pause"};
+ box.querySelector(".cl").onclick=()=>{o.lines=[];paint(id,true)};
+ box.querySelector("input").oninput=e=>{o.filter=e.target.value.toLowerCase();paint(id,true)};
+ box.querySelector(".hx").onchange=e=>{o.raw=e.target.checked;paint(id,true)};paint(id,true)}
+function lineHtml(l,o){let text=l.text;if(o.raw===false&&text.includes("   "))text=text.split("   ").slice(1).join("   ");
+ return `<div class="${l.dir}"><span class="n">${l.n}</span><span class="t">${l.t.slice(11,23)}</span><span class="d">${l.dir=="rx"?"←":l.dir=="tx"?"→":l.dir=="err"?"!":"·"}</span><span class="x">${esc(text)}</span></div>`}
+function paint(id,all,fresh){const box=$("#s-"+CSS.escape(id)+" .out");if(!box)return;const o=open[id],pass=l=>!o.filter||l.text.toLowerCase().includes(o.filter),stick=box.scrollTop+box.clientHeight>=box.scrollHeight-30;
+ if(all)box.innerHTML=o.lines.filter(pass).map(l=>lineHtml(l,o)).join("");else if(fresh&&fresh.length){box.insertAdjacentHTML("beforeend",fresh.filter(pass).map(l=>lineHtml(l,o)).join(""));while(box.childElementCount>700)box.firstChild.remove()}
+ if(stick||all)box.scrollTop=box.scrollHeight;$("#s-"+CSS.escape(id)+" .cnt").textContent=`${o.lines.length} lines kept · time is UTC`}
+async function traffic(){for(const id in open){const o=open[id];if(o.paused)continue;try{const n=await(await fetch(`api/traffic?id=${encodeURIComponent(id)}&since=${o.since}`)).json();
+  if(n.length){o.since=n[n.length-1].n;o.lines=o.lines.concat(n).slice(-700);paint(id,false,n)}}catch(e){}}}
+const f=(l,n,v,t="text",extra="")=>`<div><label>${l}</label><input type="${t}" name="${n}" value="${esc(v??"")}" ${extra}></div>`;
+function dialog(title,hint,body,save){$("#form").innerHTML=`<h3>${title}</h3><div class="sub">${hint}</div>${body}<div class="msg"></div><div class="row" style="justify-content:flex-end;margin-top:6px"><button type="button" id="cancel">Cancel</button><button type="button" class="p" id="save">Save</button></div>`;
+ $("#cancel").onclick=()=>$("#dlg").close();$("#save").onclick=async()=>{const v={};$("#form").querySelectorAll("input,select,textarea").forEach(i=>v[i.name]=i.type=="checkbox"?i.checked:i.value);
+  $("#save").disabled=true;try{const r=await save(v);if(r.ok){$("#dlg").close();built="";tick()}else $("#form .msg").textContent=r.text}catch(e){$("#form .msg").textContent="No answer from the collector"}$("#save").disabled=false};$("#dlg").showModal()}
+function streamForm(x,type){type=x?x.type:type;const s=x?x.settings:{},id=x?x.id:"";let body=f("Name",`name`,x?x.name:"");
+ if(type=="nmea"){const tr=s.transport||"udp";body+=`<label>Arrives by</label><select name="transport"><option value="udp" ${tr=="udp"?"selected":""}>UDP (listen on a port)</option><option value="tcp" ${tr=="tcp"?"selected":""}>TCP (connect to a device)</option><option value="serial" ${tr=="serial"?"selected":""}>Serial port</option></select>
+  <div class="two">${f("Host (TCP)","host",s.host)}${f("Port (UDP, TCP)","port",s.port,"number")}</div><div class="two">${f("Serial device","device",s.device,"text",'placeholder="/dev/ttyUSB0"')}${f("Baud","baud",s.baud||4800,"number")}</div>
+  <div class="two">${f("Used for","roles",s.roles,"text",'placeholder="position, motion, time, heading, wind"')}${f("Priority (1 = first)","priority",s.priority||10,"number")}</div>`}
+ else if(type=="modbus"){const reg=(s.registers||[]).map(r=>[r.name,r.kind,r.address,r.type,r.scale,r.unit].join(", ").replace(/(, )+$/,"")).join("\n");
+  body+=`<div class="two"><div style="flex:3">${f("Host","host",s.host)}</div>${f("Port","port",s.port||502,"number")}${f("Unit","unit",s.unit??1,"number")}</div>
+  <div class="two">${f("Read every (seconds)","interval",s.interval||1,"number",'step="0.1"')}<div><label>32-bit word order</label><select name="word_order"><option value="big" ${s.word_order!="little"?"selected":""}>high word first</option><option value="little" ${s.word_order=="little"?"selected":""}>low word first</option></select></div></div>
+  <label>What to read, one per line</label><textarea name="registers" placeholder="me1_rpm, holding, 100, u16, 0.1, rpm&#10;bilge_alarm, coil, 5&#10;fo_tank_level, input, 16, f32">${esc(reg)}</textarea>
+  <div class="hint">name, kind (holding · input · coil · discrete), address, type (u16 · i16 · u32 · i32 · f32 · bit), scale, unit. Addresses start at 0.</div>`}
+ else{body+=`<label>Broker</label><select name="broker">${state.brokers.map(b=>`<option value="${esc(b.id)}" ${s.broker==b.id?"selected":""}>${esc(b.name)} (${esc(b.target)})</option>`).join("")}</select>
+  <label>Topics of this stream, one per line</label><textarea name="topics" placeholder="devices/tank-system/#&#10;devices/alarm/+/state">${esc((s.topics||[]).join("\n"))}</textarea>
+  <label class="check"><input type="checkbox" name="republish" ${s.republish===false?"":"checked"}> Copy the messages to the on-board broker under ${esc(state.vessel)}/ext/&lt;stream&gt;/…</label>`}
+ dialog((x?"Edit ":"New ")+type.toUpperCase()+" stream",type=="mqtt"?"Reads the topics below from a shared broker.":type=="modbus"?"Polls one Modbus TCP server. Reading only.":"NMEA 0183 sentences.",body,v=>post("api/stream",{...v,id,type}))}
+function brokerForm(b){const s=b?b.settings:{};dialog(b?"Edit broker":"New broker","One connection, shared by all MQTT streams that use it.",
+ f("Name","name",b?b.name:"")+`<div class="two"><div style="flex:3">${f("Host","host",s.host)}</div>${f("Port","port",s.port||1883,"number")}</div><div class="two">${f("User","username",s.username)}${f("Password","password","","password",`placeholder="${b&&b.has_password?"stored – leave empty to keep":"none"}" autocomplete="new-password"`)}</div>
+ <label class="check"><input type="checkbox" name="tls" ${s.tls?"checked":""}> TLS (encrypted)</label><label class="check"><input type="checkbox" name="tls_insecure" ${s.tls_insecure?"checked":""}> Accept a certificate that cannot be verified</label>`,v=>post("api/broker",{...v,id:b?b.id:""}))}
+document.querySelectorAll("[data-add]").forEach(b=>b.onclick=()=>streamForm(null,b.dataset.add));$("#addbroker").onclick=()=>brokerForm(null);
+async function tick(){try{state=await(await fetch("api/state")).json();token=state.token;$("#vessel").textContent="· "+state.vessel;$("#ver").textContent="collector "+state.version;$("#clock").textContent=state.utc.replace("T"," ").replace("Z","")+" UTC";draw()}
+ catch(e){$("#clock").innerHTML='<span class="err">no answer from the collector</span>'}}
+tick();setInterval(tick,2000);setInterval(traffic,700);
+</script></body></html>
+"""

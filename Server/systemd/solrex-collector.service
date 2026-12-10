@@ -1,0 +1,20 @@
+[Unit]
+Description=SOLREX collector (NMEA and vessel data to MQTT)
+After=network-online.target mosquitto.service
+Wants=network-online.target
+
+[Service]
+User=solrex
+Group=solrex
+SupplementaryGroups=dialout
+WorkingDirectory=/opt/solrex/current
+ExecStart=/usr/bin/python3 -m solrex.collector --config /etc/solrex/vessel.ini
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

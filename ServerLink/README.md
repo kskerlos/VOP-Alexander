@@ -1,6 +1,6 @@
 # SOLREX Link – ALEXANDER
 
-Version 0.4.0 · 10 December 2026
+Version 0.5.0 · 10 December 2026
 
 A small, independent app on the vessel server. It is the line to the server and the thing
 that keeps the server alive. It shares no code, no folder, no user and no update with the
@@ -22,6 +22,7 @@ developer ── solrex-link / ssh ──▶ remote broker (shore) ◀── SOL
 | **Watchdogs** | looks at each service from the outside: systemd unit active, TCP port answers, MQTT topic still alive. Restarts a service that fails, at most 3 times per hour, then reports that it gave up |
 | **Remote actions** | restart a watched service, restart the Link, reboot the server – without SSH |
 | **Dashboard** | a web page served by the Link itself: overview, MQTT settings with a connection test, and the trace |
+| **Data streams tab** | shows the collector's Data streams page under `/streams/` (same address, same password); the page itself belongs to the collector |
 | **Trace** | one time line of who connected and disconnected and what was done; notes by hand; CSV download – the commissioning record |
 | **Its own watchdog** | systemd restarts the Link when it stops reporting for 60 s or exits |
 
@@ -156,7 +157,7 @@ before back by itself.
 ## Test without a ship
 
 ```
-python3 tests/selftest.py      # 65 checks: monitor, watchdogs, remote actions, SSH transport, trace, dashboard
+python3 tests/selftest.py      # 68 checks: monitor, watchdogs, remote actions, SSH transport, trace, dashboard
 ```
 
 ## Limits of this version
