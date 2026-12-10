@@ -45,9 +45,26 @@ COMMANDS = {
 }
 
 
-def sign(key_hex, vessel, user, request_id, stamp, nonce, action="ssh", arg=""):
+def key_bytes(key):
+    """A key is 64 hex characters, or the easy-to-type form (groups of letters and digits, e.g.
+    k7mp-x3rd-9hqa-...; at least 24 characters without the dashes)."""
+    key = key.strip()
+    if re.fullmatch(r"[0-9a-fA-F]{32,}", key) and len(key) % 2 == 0:
+        return bytes.fromhex(key)
+    return hashlib.sha256(key.replace("-", "").replace(" ", "").lower().encode()).digest()
+
+
+def key_ok(key):
+    key = key.strip()
+    if re.fullmatch(r"[0-9a-fA-F]{32,}", key) and len(key) % 2 == 0:
+        return True
+    plain = key.replace("-", "").replace(" ", "")
+    return len(plain) >= 24 and re.fullmatch(r"[A-Za-z0-9]+", plain) is not None
+
+
+def sign(key, vessel, user, request_id, stamp, nonce, action="ssh", arg=""):
     message = "|".join((vessel, user, request_id, str(stamp), nonce, action, arg)).encode()
-    return hmac.new(bytes.fromhex(key_hex), message, hashlib.sha256).hexdigest()
+    return hmac.new(key_bytes(key), message, hashlib.sha256).hexdigest()
 
 
 def notify(state):
@@ -115,8 +132,8 @@ class Agent:
         self.alive_file = s.get("alive_file", "").strip()
         self.keys = {u: k.strip() for u, k in cfg.items("keys")} if cfg.has_section("keys") else {}
         for user, key in self.keys.items():
-            if len(key) < 32 or not re.match(r"^[0-9a-fA-F]+$", key) or len(key) % 2:
-                raise SystemExit("[keys] %s: the key must be hex, 32 characters or more" % user)
+            if not key_ok(key):
+                raise SystemExit("[keys] %s: the key must be 64 hex characters, or groups of letters and digits (24 or more)" % user)
         self.commands = dict(COMMANDS)
         if cfg.has_section("commands"):
             self.commands.update({k: v for k, v in cfg.items("commands") if k in COMMANDS})

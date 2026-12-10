@@ -1,6 +1,6 @@
 # SOLREX Link – ALEXANDER
 
-Version 0.3.3 · 10 December 2026
+Version 0.3.4 · 10 December 2026
 
 A small, independent app on the vessel server. It is the line to the server and the thing
 that keeps the server alive. It shares no code, no folder, no user and no update with the
@@ -104,6 +104,10 @@ The short way: `sudo bash setup.sh` in the repository's top folder. It runs `ins
 the watchdogs of services that are not installed, makes your remote key if there is none (saved
 in `~/solrex-link-key-<name>.txt`), starts the Link and shows the dashboard address and password.
 
+`sudo bash remote.sh` does the same and also installs the SSH server, switches the on-board grant
+off for commissioning (`require_grant = no`; back with `tools/lock.sh`) and shows what to put on
+your own computer. Keys can be 64 hex characters or the easy form (`k7mp-x3rd-…`, 8 groups).
+
 By hand:
 
 ```
@@ -134,7 +138,7 @@ before back by itself.
 ## Test without a ship
 
 ```
-python3 tests/selftest.py      # 52 checks: monitor, watchdogs, remote actions, SSH transport, trace, dashboard
+python3 tests/selftest.py      # 53 checks: monitor, watchdogs, remote actions, SSH transport, trace, dashboard
 ```
 
 ## Limits of this version

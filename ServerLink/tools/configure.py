@@ -4,6 +4,8 @@ Changes single lines only; comments and everything else in the file stay as they
 
     configure.py --config FILE --watches        switch each [watch:...] on or off: on when its systemd unit is installed
     configure.py --config FILE --key NAME       make a key for NAME in [keys] if [keys] has no key yet; prints the key
+    configure.py --config FILE --key NAME --easy-key   also replace NAME's key when it is the long hex form
+    configure.py --config FILE --set SECTION KEY VALUE change one value
     configure.py --config FILE --easy-password  replace a dashboard password that has look-alike characters (O 0 l 1 I)
     configure.py --new-password                 print a password that is easy to read and type
 """
@@ -66,6 +68,8 @@ def main():
     ap.add_argument("--config")
     ap.add_argument("--easy-password", action="store_true")
     ap.add_argument("--new-password", action="store_true")
+    ap.add_argument("--easy-key", action="store_true")
+    ap.add_argument("--set", nargs=3, metavar=("SECTION", "KEY", "VALUE"))
     ap.add_argument("--watches", action="store_true")
     ap.add_argument("--key", default="")
     ap.add_argument("--unit-check", default="systemctl cat", help="command that succeeds when a unit is installed")
@@ -104,12 +108,27 @@ def main():
             lines += ["", "[keys]"]
             found = [("keys", len(lines) - 1, len(lines))]
         _, start, end = found[0]
-        have = [l for l in lines[start + 1:end] if re.match(r"^[A-Za-z0-9_.\-]+\s*=\s*[0-9a-fA-F]{32,}", l)]
-        if not have:
-            key = secrets.token_hex(32)
-            lines.insert(start + 1, "%s = %s" % (args.key.lower(), key))
+        mine = [i for i in range(start + 1, end) if re.match(r"^%s\s*=" % re.escape(args.key.lower()), lines[i])]
+        have = [l for l in lines[start + 1:end] if re.match(r"^[A-Za-z0-9_.\-]+\s*=\s*[A-Za-z0-9\-]{24,}", l)]
+        old_hex = bool(mine) and re.match(r"^[^=]+=\s*[0-9a-fA-F]{32,}\s*$", lines[mine[0]]) is not None
+        if not have or (args.easy_key and old_hex):
+            # 8 groups of 4 from 31 characters: about 158 bits, and nothing that looks like something else
+            key = "-".join("".join(secrets.choice(EASY) for _ in range(4)) for _ in range(8))
+            if mine:
+                lines[mine[0]] = "%s = %s" % (args.key.lower(), key)
+            else:
+                lines.insert(start + 1, "%s = %s" % (args.key.lower(), key))
             changed = True
             print(key)
+    if args.set:
+        section, key, new = args.set
+        found = [s for s in sections(lines) if s[0] == section]
+        if not found:
+            lines += ["", "[%s]" % section]
+            found = [(section, len(lines) - 1, len(lines))]
+        if value(lines, found[0][1], found[0][2], key) != new:
+            set_value(lines, found[0][1], found[0][2], key, new)
+            changed = True
     if changed:
         with open(args.config, "w") as handle:
             handle.write("\n".join(lines))

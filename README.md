@@ -23,5 +23,9 @@ Download this repository (Code → Download ZIP), unpack it, open a terminal in 
 sudo bash setup.sh
 ```
 
+To make the server fully reachable from far away in the same run (SSH server, commissioning mode,
+a key you can read off the screen), use `sudo bash remote.sh` instead. After it, nothing more has to
+be done at the server.
+
 That is the only command. It installs or updates SOLREX Link, starts it, and shows the dashboard
 address and password. Details: `ServerLink/README.md`.

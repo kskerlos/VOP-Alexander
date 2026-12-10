@@ -95,7 +95,7 @@ cfg.read_dict({
              "grant_file": grant_file, "audit_log": audit, "alive_file": alive, "max_sessions": "1",
              "status_interval": "1", "check_interval": "0.5", "disks": "/", "settings_file": os.path.join(tmp, "settings", "mqtt.ini")},
     "dashboard": {"bind": "127.0.0.1", "port": "0", "password": "pw"},
-    "keys": {"kostas": key},
+    "keys": {"kostas": key, "easy": "k7mp-x3rd-9hqa-w2fe-n8ts-b4yc-u6vj-z5gd"},
     "local-broker": {"host": "127.0.0.1", "port": str(onboard.port)},
     "commands": {"is_active": "sh -c 'test -f %s/{unit}.up && echo active || echo failed'" % tmp,
                  "restart": "sh -c 'touch %s/{unit}.up; printf x >> %s/{unit}.count'" % (tmp, tmp),
@@ -192,6 +192,11 @@ print("\n3. Remote actions")
 good, bad = client_ini("client.ini"), client_ini("bad.ini", "cd" * 32)
 code, out, err = call(good, "ping")
 check("ping is answered", code == 0 and "running" in out, out + err)
+easy = os.path.join(tmp, "easy.ini")
+with open(easy, "w") as handle:
+    handle.write("[vessel]\nkey = testship\n[link]\nhost = 127.0.0.1\nport = %d\nuser = easy\nkey = K7MP x3rd 9hqa-w2fe-n8ts-b4yc-u6vj-z5gd\n" % shore.port)
+code, out, err = call(easy, "ping")
+check("a key in the easy-to-type form works (dashes, spaces and capitals do not matter)", code == 0 and "running" in out, out + err)
 code, out, err = call(good, "status")
 check("status shows health, services and events", code == 0 and "ONLINE" in out and "GAVE UP" in out and "memory" in out and "last events" in out, out + err)
 code, out, err = call(bad, "--timeout", "3", "restart", "stubborn")
