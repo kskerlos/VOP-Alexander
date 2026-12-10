@@ -17,7 +17,7 @@ fi
 bash "$HERE/ServerLink/tools/install-client-mac.sh" "$HOST" >/dev/null
 echo "sending collector $(cat "$HERE/Server/VERSION") and Link $(cat "$HERE/ServerLink/VERSION") to $HOST ..."
 COPYFILE_DISABLE=1 tar -C "$HERE" --exclude __pycache__ --exclude '.DS_Store' -czf - Server ServerLink onboard.sh \
-    | ssh "$HOST" 'rm -rf ~/solrex-update && mkdir -p ~/solrex-update && tar -xzf - -C ~/solrex-update'
+    | ssh "$HOST" 'rm -rf ~/solrex-update && mkdir -p ~/solrex-update && tar --warning=no-unknown-keyword -xzf - -C ~/solrex-update'
 echo "installing on $HOST ..."
 ssh -t "$HOST" 'sudo bash ~/solrex-update/onboard.sh'
 echo

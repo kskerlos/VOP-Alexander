@@ -17,6 +17,6 @@ fi
 VERSION="$(cat "$HERE/VERSION")"
 echo "sending version $VERSION to $HOST..."
 COPYFILE_DISABLE=1 tar -C "$HERE" --exclude __pycache__ --exclude '.DS_Store' -czf - solrex tools systemd config tests VERSION install.sh README.md \
-    | ssh "$HOST" 'rm -rf ~/solrex-update && mkdir -p ~/solrex-update && tar -xzf - -C ~/solrex-update'
+    | ssh "$HOST" 'rm -rf ~/solrex-update && mkdir -p ~/solrex-update && tar --warning=no-unknown-keyword -xzf - -C ~/solrex-update'
 ssh -t "$HOST" 'sudo bash ~/solrex-update/install.sh'
 echo "done. Check with:  alexander-link status"

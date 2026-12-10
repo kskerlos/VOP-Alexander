@@ -17,5 +17,5 @@ if [ "$(uname)" = Linux ]; then      # the self-test needs Linux; on a Mac the r
 fi
 echo "sending SOLREX Link $(cat "$HERE/VERSION") to $HOST..."
 COPYFILE_DISABLE=1 tar -C "$HERE" --exclude __pycache__ --exclude '.DS_Store' -czf - solrexlink tools systemd config tests VERSION install.sh README.md \
-    | ssh "$HOST" 'rm -rf ~/solrex-link-update && mkdir -p ~/solrex-link-update && tar -xzf - -C ~/solrex-link-update'
+    | ssh "$HOST" 'rm -rf ~/solrex-link-update && mkdir -p ~/solrex-link-update && tar --warning=no-unknown-keyword -xzf - -C ~/solrex-link-update'
 ssh -t "$HOST" 'sudo bash ~/solrex-link-update/install.sh'
