@@ -76,7 +76,7 @@ chown -R root:root "$NEW"; chmod -R go-w "$NEW"; chmod 755 "$NEW/install.sh"
 
 if [ ! -f "$CONF" ]; then
     cp "$HERE/config/link.ini" "$CONF"
-    DASH="$(python3 -c 'import secrets; print(secrets.token_urlsafe(9))')"
+    DASH="$(python3 "$HERE/tools/configure.py" --new-password)"
     sed -i "s/^password = SET-BY-INSTALL.*/password = $DASH/" "$CONF"
     chown root:solrex-link "$CONF"; chmod 640 "$CONF"
     echo "DASHBOARD: http://<this server>:8787   password: $DASH   (it is in $CONF, section [dashboard])"

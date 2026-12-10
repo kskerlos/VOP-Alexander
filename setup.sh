@@ -22,6 +22,8 @@ echo
 echo "== 2. watchdogs"
 python3 "$HERE/ServerLink/tools/configure.py" --config "$CONF" --watches
 
+python3 "$HERE/ServerLink/tools/configure.py" --config "$CONF" --easy-password
+
 echo
 echo "== 3. remote key"
 KEY="$(python3 "$HERE/ServerLink/tools/configure.py" --config "$CONF" --key "$NAME")"
@@ -50,7 +52,7 @@ echo
 echo "=================================================================="
 echo " SOLREX Link $(cat "$HERE/ServerLink/VERSION") is $STATE"
 for IP in $(hostname -I 2>/dev/null); do case "$IP" in *:*) ;; *) echo " Dashboard:  http://$IP:8787" ;; esac; done
-echo " Password:   $PASS      (user name: anything)"
+echo " Password:   $PASS      (lower case letters and digits; user name: anything)"
 echo " Next: open the dashboard, tab 'MQTT settings', enter the user and password"
 echo "       of solrex1.mqtt.net, Test connection, then Save."
 echo "=================================================================="

@@ -4,6 +4,8 @@ Changes single lines only; comments and everything else in the file stay as they
 
     configure.py --config FILE --watches        switch each [watch:...] on or off: on when its systemd unit is installed
     configure.py --config FILE --key NAME       make a key for NAME in [keys] if [keys] has no key yet; prints the key
+    configure.py --config FILE --easy-password  replace a dashboard password that has look-alike characters (O 0 l 1 I)
+    configure.py --new-password                 print a password that is easy to read and type
 """
 import argparse
 import re
@@ -52,13 +54,27 @@ def installed(unit, check):
         return False
 
 
+EASY = "abcdefghjkmnpqrstuvwxyz23456789"          # lower case, no o 0 l 1 i
+
+
+def new_password():
+    return "-".join("".join(secrets.choice(EASY) for _ in range(4)) for _ in range(3))      # e.g. k7mp-x3rd-9hqa
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--config", required=True)
+    ap.add_argument("--config")
+    ap.add_argument("--easy-password", action="store_true")
+    ap.add_argument("--new-password", action="store_true")
     ap.add_argument("--watches", action="store_true")
     ap.add_argument("--key", default="")
     ap.add_argument("--unit-check", default="systemctl cat", help="command that succeeds when a unit is installed")
     args = ap.parse_args()
+    if args.new_password:
+        print(new_password())
+        return
+    if not args.config:
+        ap.error("--config is needed")
     with open(args.config) as handle:
         lines = handle.read().split("\n")
     changed = False
@@ -73,6 +89,15 @@ def main():
                 set_value(lines, start, end, "enabled", want)
                 changed = True
             sys.stderr.write("  watch %-12s %-28s %s\n" % (name[6:], unit, "on" if want == "yes" else "OFF - the service is not installed on this server"))
+    if args.easy_password:
+        found = [s for s in sections(lines) if s[0] == "dashboard"]
+        if found:
+            _, start, end = found[0]
+            now = value(lines, start, end, "password") or ""
+            if now and now != "SET-BY-INSTALL" and any(c not in EASY + "-" for c in now):
+                set_value(lines, start, end, "password", new_password())
+                changed = True
+                sys.stderr.write("  the dashboard password had look-alike characters: a new one was made\n")
     if args.key:
         found = [s for s in sections(lines) if s[0] == "keys"]
         if not found:
