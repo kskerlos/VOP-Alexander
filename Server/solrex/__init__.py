@@ -1,2 +1,2 @@
 """SOLREX vessel server services (ALEXANDER). Standard library only."""
-__version__ = "0.3.2"
+__version__ = "0.4.0"

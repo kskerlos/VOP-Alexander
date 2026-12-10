@@ -11,11 +11,18 @@ with its own predefined topics. The on-board broker is always there as the broke
 Streams and brokers made on the Data streams page are kept in one JSON file (streams_file). NMEA
 sources written in vessel.ini are shown too, but are changed there.
 
+Data IDs. Every stream also keeps a list of the data it has seen in its messages (found
+automatically): NMEA fields per sentence, JSON values per MQTT topic, Modbus items. Each of those
+has a key inside its stream. A data ID pairs one such key of one stream with a name of your own,
+e.g.  nav.heading.true  <-  stream gyro1, key HEHDT:heading.true. The value is then published
+under <vessel>/data/nav/heading/true, and the ID is the handle for routing it later.
+
 Every stream keeps the last lines of its traffic in memory (what was sent, what came back, what it
 meant, what went wrong) for the terminal on the page. Each line has a running number, the stopwatch
 seconds since the collector started, and the UTC time as the server's clock had it.
 """
 import collections
+import fnmatch
 import json
 import logging
 import os
@@ -28,6 +35,8 @@ from . import modbus
 log = logging.getLogger("streams")
 KEEP_LINES = 600
 SLUG = re.compile(r"^[a-z0-9][a-z0-9_\-]{0,23}$")
+DATA_ID = re.compile(r"^[a-z0-9][a-z0-9_\-]*(\.[a-z0-9][a-z0-9_\-]*)*$")
+KEEP_SIGNALS = 400
 TYPES = ("nmea", "modbus", "mqtt")
 
 
@@ -115,6 +124,18 @@ class Stream:
         self.fixed = fixed                            # defined in vessel.ini: shown, not editable on the page
         self.traffic = Traffic(manager.started)
         self.state, self.detail = "stopped", ""
+        self.signals = collections.OrderedDict()      # key -> [value, count, stopwatch]: the data found in the messages
+
+    def observe(self, key, value):
+        """One piece of data was seen in a message of this stream."""
+        now = time.monotonic()
+        entry = self.signals.get(key)
+        if entry is None:
+            if len(self.signals) >= KEEP_SIGNALS:
+                return
+            entry = self.signals[key] = [value, 0, now]
+        entry[0], entry[1], entry[2] = value, entry[1] + 1, now
+        self.manager.value(self.id, key, value)
 
     def start(self):
         pass
@@ -252,6 +273,7 @@ class ModbusStream(Stream):
                             continue
                         self.traffic.add("rx", "%s   %s = %s%s" % (modbus.hexs(answer), item["name"], value, (" " + item["unit"]) if item.get("unit") else ""))
                         self.values[item["name"]] = value
+                        self.observe(item["name"], value)
                         publish("%s/modbus/%s/%s" % (key, self.id, item["name"]), json.dumps(
                             dict(ts=utc_now(), source=self.id, value=value, raw=raw, unit=item.get("unit") or None), separators=(",", ":")), retain=True)
                     self._halt.wait(max(0.0, interval - (time.monotonic() - started)))
@@ -325,7 +347,7 @@ class BrokerLink:
 
     def _on_message(self, topic, payload, retain):
         key = self.manager.collector.key
-        mine = self.fixed and topic.startswith(tuple("%s/%s/" % (key, part) for part in ("nav", "nmea", "modbus", "ext", "collector")))
+        mine = self.fixed and topic.startswith(tuple("%s/%s/" % (key, part) for part in ("nav", "nmea", "modbus", "ext", "collector", "data")))
         for stream in list(self.streams):
             if any(topic_matches(pattern, topic) for pattern in stream.topics()):
                 if mine:
@@ -374,10 +396,65 @@ class MqttStream(Stream):
         except (UnicodeDecodeError, ValueError):
             text = "(%d bytes) %s" % (len(payload), modbus.hexs(payload[:48]))
         self.traffic.add("rx", "%s%s   %s" % (topic, " [retained]" if retain else "", text))
+        for key, value in payload_values(topic, text):
+            self.observe(key, value)
         link = self.manager.brokers.get(self.settings.get("broker", ""))
         if self.settings.get("republish", True) and link and not link.fixed:
             c = self.manager.collector
             c.mqtt.publish("%s/ext/%s/%s" % (c.key, self.id, topic), payload)
+
+
+def _scalar(text):
+    text = text.strip()
+    try:
+        return int(text)
+    except ValueError:
+        pass
+    try:
+        return float(text)
+    except ValueError:
+        return {"true": True, "false": False, "on": True, "off": False}.get(text.lower(), text[:120])
+
+
+def payload_values(topic, text):
+    """The data in one MQTT message: (key, value) pairs. A plain payload is one value with the topic as
+    its key; a JSON object gives one value per member, key  topic#member  (nested: a.b, lists: a.0)."""
+    out = []
+    stripped = text.strip()
+    if stripped[:1] in "{[":
+        try:
+            def walk(node, path, depth):
+                if len(out) >= 60:
+                    return
+                if isinstance(node, dict) and depth < 5:
+                    for name, child in node.items():
+                        walk(child, path + [str(name)], depth + 1)
+                elif isinstance(node, list) and depth < 5:
+                    for i, child in enumerate(node[:16]):
+                        walk(child, path + [str(i)], depth + 1)
+                elif isinstance(node, (int, float, bool)) or node is None:
+                    out.append(("%s#%s" % (topic, ".".join(path)), node))
+                elif isinstance(node, str):
+                    out.append(("%s#%s" % (topic, ".".join(path)), node[:120]))
+            walk(json.loads(stripped), [], 0)
+            return out
+        except ValueError:
+            pass
+    if "(" in stripped[:1]:                           # binary payload, shown as hex: no value
+        return []
+    return [(topic, _scalar(stripped))]
+
+
+def nmea_values(sentence, decoded):
+    """The data in one NMEA sentence. Known sentences give named values (HEHDT:heading.true); of the
+    others every field that is not empty is offered by its number (IIXDR:f2)."""
+    tag = sentence.talker + sentence.formatter
+    out = [("%s:%s.%s" % (tag, group, field), value) for group, fields in decoded.items() for field, value in fields.items()]
+    if not out:
+        for i, field in enumerate(sentence.fields, 1):
+            if field != "" and i <= 30:
+                out.append(("%s:f%d" % (tag, i), _scalar(field)))
+    return out
 
 
 KINDS = {"nmea": NmeaStream, "modbus": ModbusStream, "mqtt": MqttStream}
@@ -441,13 +518,110 @@ class Manager:
         self.lock = threading.RLock()
         self.streams = collections.OrderedDict()
         self.brokers = collections.OrderedDict()
+        self.data = collections.OrderedDict()         # data id -> dict(id, name, stream, key, unit, value, count, at, sent)
+        self.imported = []                            # NMEA sections of vessel.ini already taken over as streams
+        self._index = {}                              # (stream, key) -> [data points]; rebuilt when the list changes
+        self._patterns = []                           # data points whose key has * or ?
+
+    # ---- data ids
+    def _reindex(self):
+        index, patterns = {}, []
+        for point in self.data.values():
+            if any(c in point["key"] for c in "*?["):
+                patterns.append(point)
+            else:
+                index.setdefault((point["stream"], point["key"]), []).append(point)
+        self._index, self._patterns = index, patterns
+
+    def value(self, stream, key, value):
+        """Called for every piece of data a stream sees: passes it on to the data IDs that want it."""
+        points = self._index.get((stream, key), ())
+        if self._patterns:
+            points = list(points) + [p for p in self._patterns if p["stream"] == stream and fnmatch.fnmatchcase(key, p["key"])]
+        if not points:
+            return
+        now = time.monotonic()
+        for point in points:
+            changed = point.get("value") != value
+            point["value"], point["count"], point["at"] = value, point.get("count", 0) + 1, now
+            if changed or now - point.get("sent", 0) >= 1.0:            # at once when it changes, else once a second
+                point["sent"] = now
+                c = self.collector
+                c.mqtt.publish("%s/data/%s" % (c.key, point["id"].replace(".", "/")), json.dumps(
+                    dict(ts=utc_now(), id=point["id"], value=value, unit=point.get("unit") or None, stream=stream), separators=(",", ":")), retain=True)
+
+    def suggest_id(self, stream, key):
+        """A proposal for the data ID of one key: by meaning where it is known, else by where it comes from."""
+        kind = self.streams[stream].kind if stream in self.streams else ""
+        if kind == "nmea" and ":" in key:
+            tag, field = key.split(":", 1)
+            base = "nav." + field if "." in field else "%s.%s.%s" % (stream, tag[2:] or tag, field)
+        elif kind == "mqtt":
+            base = key.replace("#", ".").replace("/", ".")
+        else:
+            base = "%s.%s" % (stream, key)
+        base = ".".join(p for p in (re.sub(r"[^a-z0-9_\-]+", "_", part.lower()).strip("_") for part in base.split(".")) if p)[:60] or "data"
+        if base in self.data and self.data[base]["stream"] != stream:
+            base = ("%s.%s" % (base, re.sub(r"[^a-z0-9_\-]+", "_", stream.lower())))[:64]
+        return base
+
+    def signals(self, stream_id):
+        stream = self.streams.get(stream_id)
+        if not stream:
+            return []
+        now = time.monotonic()
+        taken = {}
+        for point in self.data.values():
+            if point["stream"] == stream_id:
+                taken.setdefault(point["key"], []).append(point["id"])
+        return [dict(key=key, value=entry[0], count=entry[1], age_s=round(now - entry[2], 1),
+                     ids=taken.get(key, []) + [p["id"] for p in self._patterns if p["stream"] == stream_id and fnmatch.fnmatchcase(key, p["key"])],
+                     suggest=self.suggest_id(stream_id, key)) for key, entry in list(stream.signals.items())]
+
+    def put_data(self, body):
+        with self.lock:
+            identity = str(body.get("id") or "").strip().lower()
+            old = str(body.get("old_id") or "").strip()
+            if not DATA_ID.match(identity) or len(identity) > 64:
+                raise Invalid("the ID may have small letters, digits, _ and -, in parts joined by dots, e.g. nav.heading.true")
+            if identity in self.data and identity != old:
+                raise Invalid("the ID '%s' is already used" % identity)
+            stream, key = str(body.get("stream") or ""), str(body.get("key") or "").strip()[:300]
+            if stream not in self.streams:
+                raise Invalid("choose the stream the data comes from")
+            if not key:
+                raise Invalid("the key (which data of the stream) is needed")
+            point = dict(id=identity, name=str(body.get("name") or "").strip()[:60], stream=stream, key=key, unit=str(body.get("unit") or "").strip()[:16])
+            if old and old in self.data and old != identity:
+                del self.data[old]
+            previous = self.data.get(identity)
+            if previous and (previous["stream"], previous["key"]) == (stream, key):
+                point.update({k: previous[k] for k in ("value", "count", "at") if k in previous})
+            self.data[identity] = point
+            self._reindex()
+            self.save()
+            return identity
+
+    def delete_data(self, identity):
+        with self.lock:
+            if identity not in self.data:
+                raise Invalid("this data ID does not exist")
+            del self.data[identity]
+            self._reindex()
+            self.save()
+            c = self.collector
+            c.mqtt.publish("%s/data/%s" % (c.key, identity.replace(".", "/")), b"", retain=True)       # take the kept value off the broker
+
+    def data_list(self):
+        now = time.monotonic()
+        return [dict(id=p["id"], name=p.get("name", ""), stream=p["stream"], key=p["key"], unit=p.get("unit", ""),
+                     value=p.get("value"), count=p.get("count", 0), age_s=None if "at" not in p else round(now - p["at"], 1),
+                     stream_name=self.streams[p["stream"]].name if p["stream"] in self.streams else None) for p in list(self.data.values())]
 
     # ---- start
     def start(self):
         self.brokers["onboard"] = BrokerLink(self, dict(id="onboard", name="On-board broker"), client=self.collector.mqtt)
         self.brokers["onboard"].start()
-        for source in self.collector.sources:         # NMEA sources from vessel.ini
-            self.streams[source.label] = NmeaStream(self, dict(id=source.label, name=source.label), source=source)
         saved = {"brokers": [], "streams": []}
         if self.path and os.path.exists(self.path):
             try:
@@ -455,6 +629,19 @@ class Manager:
                     saved = json.load(handle)
             except (OSError, ValueError) as error:
                 log.error("cannot read %s: %s", self.path, error)
+        # NMEA sources written in vessel.ini are taken over once and are ordinary, editable streams from then on
+        self.imported = list(saved.get("imported", []))
+        taken_over = False
+        for name, section in self.collector.ini_sources():
+            if name in self.imported:
+                continue
+            self.imported.append(name)
+            taken_over = True
+            if any(d.get("id") == name for d in saved.get("streams", [])):
+                continue
+            settings = {k: section.get(k) for k in ("bind", "port", "host", "device", "baud", "roles", "priority", "multicast", "interface", "from") if section.get(k)}
+            settings["transport"] = (section.get("type") or "udp").strip().lower()
+            saved.setdefault("streams", []).append(dict(id=name, name=name, type="nmea", enabled=True, settings=settings))
         for definition in saved.get("brokers", []):
             if definition.get("id") and definition["id"] not in self.brokers:
                 self.brokers[definition["id"]] = BrokerLink(self, definition)
@@ -465,7 +652,16 @@ class Manager:
                 self.streams[stream.id] = stream
                 if stream.enabled:
                     stream.start()
-        log.info("data streams: %d stream(s), %d broker(s)", len(self.streams), len(self.brokers))
+        for point in saved.get("data", []):
+            if point.get("id") and point.get("stream") and point.get("key"):
+                self.data[point["id"]] = dict(id=point["id"], name=point.get("name", ""), stream=point["stream"], key=point["key"], unit=point.get("unit", ""))
+        self._reindex()
+        if taken_over:
+            try:
+                self.save()
+            except OSError as error:
+                log.error("cannot save %s: %s", self.path, error)
+        log.info("data streams: %d stream(s), %d broker(s), %d data ID(s)", len(self.streams), len(self.brokers), len(self.data))
 
     def stop(self):
         for stream in list(self.streams.values()):
@@ -477,7 +673,8 @@ class Manager:
         if not self.path:
             return
         data = dict(brokers=[dict(id=b.id, name=b.name, settings=b.settings) for b in self.brokers.values() if not b.fixed],
-                    streams=[s.definition() for s in self.streams.values() if not s.fixed])
+                    streams=[s.definition() for s in self.streams.values() if not s.fixed], imported=self.imported,
+                    data=[dict(id=p["id"], name=p.get("name", ""), stream=p["stream"], key=p["key"], unit=p.get("unit", "")) for p in self.data.values()])
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         temporary = self.path + ".tmp"
         with open(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as handle:
@@ -489,6 +686,12 @@ class Manager:
         stream = self.streams.get(source)
         if stream:
             stream.traffic.add(direction, text)
+
+    def nmea_data(self, source, sentence, decoded):
+        stream = self.streams.get(source)
+        if stream:
+            for key, value in nmea_values(sentence, decoded):
+                stream.observe(key, value)
 
     # ---- changes from the page
     def _new_id(self, wanted, taken):
@@ -600,6 +803,7 @@ class Manager:
             stream = KINDS[kind](self, dict(id=identity, name=name, type=kind, settings=settings,
                                             enabled=bool(body.get("enabled", existing.enabled if existing else True))))
             if existing:
+                stream.signals = existing.signals
                 stream.traffic = existing.traffic        # keep the terminal's history over an edit
                 stream.traffic.add("info", "settings changed")
             self.streams[identity] = stream
@@ -613,6 +817,9 @@ class Manager:
             stream = self.streams.get(identity)
             if not stream or stream.fixed:
                 raise Invalid("this stream cannot be removed here")
+            users = [p["id"] for p in self.data.values() if p["stream"] == identity]
+            if users:
+                raise Invalid("data IDs still use this stream: %s" % ", ".join(users[:6]))
             stream.stop()
             del self.streams[identity]
             self.save()
@@ -633,4 +840,10 @@ class Manager:
                 self.save()
 
     def summary(self):
-        return dict(streams=[s.summary() for s in list(self.streams.values())], brokers=[b.summary() for b in list(self.brokers.values())])
+        out = []
+        for stream in list(self.streams.values()):
+            item = stream.summary()
+            item["signals"] = len(stream.signals)
+            item["ids"] = sum(1 for p in self.data.values() if p["stream"] == stream.id)
+            out.append(item)
+        return dict(streams=out, brokers=[b.summary() for b in list(self.brokers.values())], data=self.data_list())

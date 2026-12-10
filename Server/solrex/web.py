@@ -90,6 +90,8 @@ class Web:
                     except ValueError:
                         since = 0
                     self._send(200, stream.traffic.since(since) if stream else [])
+                elif url.path == "/api/signals":
+                    self._send(200, web.collector.streams.signals(parse_qs(url.query).get("id", [""])[0]))
                 else:
                     self._send(404, "not found", "text/plain")
 
@@ -117,6 +119,10 @@ class Web:
                         return self._send(200, {"ok": True, "id": manager.put_broker(body)})
                     elif self.path == "/api/broker/delete":
                         manager.delete_broker(str(body.get("id", "")))
+                    elif self.path == "/api/data":
+                        return self._send(200, {"ok": True, "id": manager.put_data(body)})
+                    elif self.path == "/api/data/delete":
+                        manager.delete_data(str(body.get("id", "")))
                     else:
                         return self._send(404, {"ok": False, "text": "not found"})
                     return self._send(200, {"ok": True})
@@ -169,6 +175,9 @@ dialog{background:var(--panel);color:var(--text);border:1px solid var(--line);bo
 dialog h3{margin:0 0 4px;font-size:17px}label{display:block;font-size:12px;color:var(--dim);margin:12px 0 4px}
 input[type=text],input[type=password],input[type=number],select,textarea{width:100%;background:#0d1826;border:1px solid var(--line);color:var(--text);border-radius:8px;padding:9px 11px;font:inherit}
 textarea{font:12.5px/1.5 var(--mono);min-height:130px;resize:vertical}.two{display:flex;gap:12px}.two>div{flex:1}.check{display:flex;align-items:center;gap:8px;margin-top:12px;color:var(--text);font-size:13.5px}
+table{width:100%;border-collapse:collapse;font-size:13.5px}th{font-size:11.5px;text-transform:uppercase;letter-spacing:.07em;color:var(--dim);text-align:left;font-weight:600;padding:6px 10px;border-bottom:1px solid var(--line)}
+td{padding:6px 10px;border-bottom:1px solid #1a2a3d;vertical-align:middle}td.k,td.v{font-family:var(--mono);font-size:12.5px}td.v{color:var(--ok)}.idt{font-family:var(--mono);font-size:12.5px;color:var(--accent)}
+.sig{margin-top:12px;border:1px solid var(--line);border-radius:10px;overflow:hidden}.sig .head{padding:8px 12px;background:#0d1826;border-bottom:1px solid var(--line);display:flex;gap:10px;align-items:center}.sig .body{max-height:320px;overflow:auto}
 .msg{min-height:20px;margin-top:10px;font-size:13.5px;color:var(--bad)}.hint{color:var(--dim);font-size:12.5px;margin-top:5px}.empty{color:var(--dim);padding:6px 0}
 </style></head><body>
 <header><img src="logo.png" alt="SOLREX" class="logo"><h1>Data streams <span id="vessel"></span></h1><span class="tag" id="ver" style="text-transform:none"></span><span class="sub" id="clock"></span>
@@ -176,6 +185,9 @@ textarea{font:12.5px/1.5 var(--mono);min-height:130px;resize:vertical}.two{displ
 <main>
 <h2>Streams <span style="flex:1"></span><button class="s" data-add="nmea">+ NMEA</button><button class="s" data-add="modbus">+ Modbus</button><button class="s" data-add="mqtt">+ MQTT</button></h2>
 <div id="streams"></div>
+<h2>Data IDs <span style="flex:1"></span><button class="s" id="adddata">+ Data ID</button></h2>
+<div class="card" style="padding:6px 8px"><div id="data"></div></div>
+<div class="hint">A data ID pairs one piece of data of one stream with a name of your own. Open "Data" on a stream to see what was found in its messages and give IDs with one click. Each ID is published on the on-board broker under <span class="idt" id="dataprefix"></span> and is the handle for routing later.</div>
 <h2>MQTT brokers <span style="flex:1"></span><button class="s" id="addbroker">+ Broker</button></h2>
 <div id="brokers"></div>
 <div class="hint">A broker is defined once and shared: each MQTT stream takes its own topics from it. The collector only reads from streams: Modbus is polled with read functions only, MQTT is subscribed only.</div>
@@ -183,7 +195,7 @@ textarea{font:12.5px/1.5 var(--mono);min-height:130px;resize:vertical}.two{displ
 <dialog id="dlg"><form method="dialog" id="form"></form></dialog>
 <script>
 const $=s=>document.querySelector(s),esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-let token="",state=null,open={},built="";
+let token="",state=null,open={},built="",sig={};
 if(location.pathname.startsWith("/streams"))$("#nav").innerHTML='<a href="/">Overview</a><a href="/#mqtt">MQTT settings</a><a href="/#trace">Trace</a><a class="on" href="/streams/">Data streams</a>';
 const span=s=>{s=Math.max(0,Math.floor(s));const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return d?`${d}d ${h}h`:h?`${h}h ${m}m`:m?`${m}m`:`${s}s`};
 async function post(path,body){const r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json","X-Solrex-Token":token},body:JSON.stringify(body)});return r.json()}
@@ -193,11 +205,12 @@ function draw(){const s=state,key=JSON.stringify(s.streams.map(x=>[x.id,x.name,x
  if(key!=built){built=key;
   $("#streams").innerHTML=s.streams.length?s.streams.map(x=>`<div class="card" id="s-${esc(x.id)}"><div class="row"><span class="dot"></span><span class="name">${esc(x.name)}</span><span class="tag t-${x.type}">${x.type}</span>
    <span class="sub tg"></span><span class="nums"></span>
-   <button class="s mon" data-id="${esc(x.id)}">Monitor</button>${x.fixed?'<span class="sub">vessel.ini</span>':`<button class="s en" data-id="${esc(x.id)}"></button><button class="s ed" data-id="${esc(x.id)}">Edit</button><button class="s d del" data-id="${esc(x.id)}">Remove</button>`}</div>
-   <div class="sub st" style="margin-top:4px"></div><div class="termbox"></div></div>`).join(""):'<div class="empty">No streams yet. Add one with the buttons above.</div>';
+   <button class="s dat" data-id="${esc(x.id)}">Data</button><button class="s mon" data-id="${esc(x.id)}">Monitor</button>${x.fixed?'<span class="sub">vessel.ini</span>':`<button class="s en" data-id="${esc(x.id)}"></button><button class="s ed" data-id="${esc(x.id)}">Edit</button><button class="s d del" data-id="${esc(x.id)}">Remove</button>`}</div>
+   <div class="sub st" style="margin-top:4px"></div><div class="sigbox"></div><div class="termbox"></div></div>`).join(""):'<div class="empty">No streams yet. Add one with the buttons above.</div>';
   $("#brokers").innerHTML=s.brokers.map(b=>`<div class="card" id="b-${esc(b.id)}"><div class="row"><span class="dot"></span><span class="name">${esc(b.name)}</span><span class="sub tg"></span>
    <span class="sub" style="margin-left:auto">${b.streams.length} stream${b.streams.length==1?"":"s"}</span>${b.fixed?'<span class="sub">vessel.ini</span>':`<button class="s bed" data-id="${esc(b.id)}">Edit</button><button class="s d bdel" data-id="${esc(b.id)}">Remove</button>`}</div><div class="sub st bad" style="margin-top:4px"></div></div>`).join("");
   document.querySelectorAll(".mon").forEach(b=>b.onclick=()=>toggle(b.dataset.id));
+  document.querySelectorAll(".dat").forEach(b=>b.onclick=()=>{sig[b.dataset.id]?delete sig[b.dataset.id]:sig[b.dataset.id]=true;if(!sig[b.dataset.id])$("#s-"+CSS.escape(b.dataset.id)+" .sigbox").innerHTML="";draw();signals()});
   document.querySelectorAll(".ed").forEach(b=>b.onclick=()=>streamForm(state.streams.find(x=>x.id==b.dataset.id)));
   document.querySelectorAll(".del").forEach(b=>b.onclick=async()=>{if(confirm("Remove this stream?")){await post("api/stream/delete",{id:b.dataset.id});delete open[b.dataset.id];tick()}});
   document.querySelectorAll(".en").forEach(b=>b.onclick=async()=>{const x=state.streams.find(y=>y.id==b.dataset.id);await post("api/stream/enable",{id:x.id,enabled:!x.enabled});tick()});
@@ -206,8 +219,24 @@ function draw(){const s=state,key=JSON.stringify(s.streams.map(x=>[x.id,x.name,x
   for(const id in open)if(state.streams.find(x=>x.id==id))mount(id);else delete open[id];}
  for(const x of s.streams){const c=$("#s-"+CSS.escape(x.id));if(!c)continue;c.querySelector(".dot").className="dot "+dot(x);c.querySelector(".tg").textContent=x.target;c.querySelector(".nums").innerHTML=numbers(x);
   const st=c.querySelector(".st");st.textContent=x.state+(x.detail?" · "+x.detail:"");st.className="sub st"+(x.state=="error"?" err":"");const e=c.querySelector(".en");if(e)e.textContent=x.enabled?"Switch off":"Switch on";
-  c.querySelector(".mon").classList.toggle("on",!!open[x.id])}
+  c.querySelector(".mon").classList.toggle("on",!!open[x.id]);const d=c.querySelector(".dat");d.classList.toggle("on",!!sig[x.id]);d.textContent=`Data ${x.signals}`+(x.ids?` · ${x.ids} ID${x.ids>1?"s":""}`:"")}
+ drawData();
  for(const b of s.brokers){const c=$("#b-"+CSS.escape(b.id));if(!c)continue;c.querySelector(".dot").className="dot "+(b.connected?"ok":"bad");c.querySelector(".tg").textContent=b.target+(b.settings.username?" · user "+b.settings.username:"");c.querySelector(".st").textContent=b.connected?"":(b.error||"not connected")}}
+const val=v=>v===null||v===undefined?"–":typeof v=="number"?(Number.isInteger(v)?v:+v.toFixed(5)):String(v);
+function drawData(){const d=state.data||[];$("#dataprefix").textContent=state.vessel+"/data/…";
+ $("#data").innerHTML=d.length?"<table><tr><th>ID</th><th>Name</th><th>From stream</th><th>Key in the stream</th><th>Value</th><th>Last</th><th></th></tr>"+d.map(p=>`<tr><td class="idt">${esc(p.id)}</td><td>${esc(p.name)}</td><td>${esc(p.stream_name??p.stream+" (missing)")}</td><td class="k">${esc(p.key)}</td><td class="v">${esc(val(p.value))} ${esc(p.unit)}</td><td class="sub">${p.age_s==null?"never":p.age_s<100?p.age_s.toFixed(1)+" s ago":span(p.age_s)+" ago"}</td><td style="text-align:right;white-space:nowrap"><button class="s" data-de="${esc(p.id)}">Edit</button> <button class="s d" data-dd="${esc(p.id)}">Remove</button></td></tr>`).join("")+"</table>":'<div class="empty" style="padding:8px 10px">No data IDs yet.</div>';
+ document.querySelectorAll("[data-de]").forEach(b=>b.onclick=()=>dataForm(state.data.find(p=>p.id==b.dataset.de)));
+ document.querySelectorAll("[data-dd]").forEach(b=>b.onclick=async()=>{if(confirm("Remove the data ID "+b.dataset.dd+"?")){await post("api/data/delete",{id:b.dataset.dd});tick();signals()}})}
+async function signals(){for(const id in sig){const box=$("#s-"+CSS.escape(id)+" .sigbox");if(!box)continue;let list=[];try{list=await(await fetch("api/signals?id="+encodeURIComponent(id))).json()}catch(e){continue}
+ const free=list.filter(x=>!x.ids.length);
+ box.innerHTML=`<div class="sig"><div class="head"><span class="sub">Found in the messages of this stream: ${list.length}</span><span style="flex:1"></span>${free.length>1?`<button class="s" data-all="${esc(id)}">Give IDs to all ${free.length} without one</button>`:""}</div><div class="body">${list.length?"<table><tr><th>Key</th><th>Value now</th><th>Seen</th><th>Last</th><th>Data ID</th></tr>"+list.map((x,i)=>`<tr><td class="k">${esc(x.key)}</td><td class="v">${esc(val(x.value))}</td><td class="sub">${x.count}×</td><td class="sub">${x.age_s<100?x.age_s.toFixed(1)+" s":span(x.age_s)}</td><td>${x.ids.length?x.ids.map(i=>`<span class="idt">${esc(i)}</span>`).join(", "):`<button class="s" data-give="${i}">Give ID: ${esc(x.suggest)}</button>`}</td></tr>`).join("")+"</table>":'<div class="empty" style="padding:8px 12px">Nothing yet. Data appears here as soon as messages arrive.</div>'}</div></div>`;
+ box.querySelectorAll("[data-give]").forEach(b=>b.onclick=()=>{const x=list[+b.dataset.give];dataForm(null,{id:x.suggest,stream:id,key:x.key})});
+ const all=box.querySelector("[data-all]");if(all)all.onclick=async()=>{all.disabled=true;for(const x of free){await post("api/data",{id:x.suggest,stream:id,key:x.key,name:""})}tick();signals()}}}
+function dataForm(p,pre){const v=p||pre||{};dialog(p?"Edit data ID":"New data ID","Pairs one piece of data of one stream with an ID.",
+ f("ID","id",v.id,"text",'placeholder="nav.heading.true"')+f("Name (optional)","name",v.name)+`<label>From stream</label><select name="stream">${state.streams.map(x=>`<option value="${esc(x.id)}" ${v.stream==x.id?"selected":""}>${esc(x.name)} (${x.type})</option>`).join("")}</select>`+
+ f("Key in the stream","key",v.key,"text",'placeholder="HEHDT:heading.true"')+`<div class="hint">Take it from the stream's Data list. * stands for any text, e.g. *HDT:heading.true for any talker.</div>`+f("Unit (optional)","unit",v.unit),
+ async x=>{const r=await post("api/data",{...x,old_id:p?p.id:""});if(r.ok)signals();return r})}
+$("#adddata").onclick=()=>dataForm(null,{});
 function toggle(id){if(open[id]){delete open[id];$("#s-"+CSS.escape(id)+" .termbox").innerHTML=""}else{open[id]={since:0,paused:false,filter:"",lines:[]};mount(id)}draw()}
 function mount(id){const box=$("#s-"+CSS.escape(id)+" .termbox"),o=open[id];
  box.innerHTML=`<div class="term"><div class="bar"><button class="s pz">${o.paused?"Resume":"Pause"}</button><button class="s cl">Clear</button><input placeholder="Show only lines with…" value="${esc(o.filter)}"><label class="check" style="margin:0"><input type="checkbox" class="hx" ${o.raw===false?"":"checked"}> raw data</label><span class="sub cnt" style="margin-left:auto"></span></div><div class="out"></div></div>`;
@@ -245,6 +274,6 @@ function brokerForm(b){const s=b?b.settings:{};dialog(b?"Edit broker":"New broke
 document.querySelectorAll("[data-add]").forEach(b=>b.onclick=()=>streamForm(null,b.dataset.add));$("#addbroker").onclick=()=>brokerForm(null);
 async function tick(){try{state=await(await fetch("api/state")).json();token=state.token;$("#vessel").textContent="· "+state.vessel;$("#ver").textContent="collector "+state.version;$("#clock").textContent=state.utc.replace("T"," ").replace("Z","")+" UTC";draw()}
  catch(e){$("#clock").innerHTML='<span class="err">no answer from the collector</span>'}}
-tick();setInterval(tick,2000);setInterval(traffic,700);
+tick();setInterval(tick,2000);setInterval(traffic,700);setInterval(signals,2000);
 </script></body></html>
 """

@@ -216,7 +216,7 @@ check("the Data streams page is served, with the logo", code == 200 and "Data st
 state = http("/api/state")[1]
 token = state["token"]
 now = streams()
-check("NMEA sources from the configuration are listed as streams", all(n in now and now[n]["type"] == "nmea" and now[n]["fixed"] for n in ("gps1", "gyro1", "wind2"))
+check("NMEA sources from the configuration are taken over as ordinary, editable streams", all(n in now and now[n]["type"] == "nmea" and not now[n]["fixed"] for n in ("gps1", "gyro1", "wind2"))
       and now["gyro1"]["rx"] > 0 and now["gyro1"]["state"] == "connected", str(now.get("gyro1")))
 lines = traffic("gyro1")
 check("terminal of an NMEA stream shows its sentences, numbered and with UTC time",
@@ -293,11 +293,51 @@ gps3_port = streams()["gps-3"]["settings"]["port"]
 check("an open port with nothing on it is shown as waiting, not as connected", wait(lambda: streams()["gps-3"]["state"] == "waiting", 5), str(streams().get("gps-3")))
 udp.sendto(nm("GPGLL,2128.2000,N,03906.0000,E,123519,A"), ("127.0.0.1", gps3_port))
 check("an NMEA stream added on the page receives and decodes", wait(lambda: any("$GPGLL" in l["text"] for l in traffic("gps-3")) and js("testship/nmea/gps-3/position").get("lat") == 21.47, 6), str(streams().get("gps-3")))
-check("streams defined in the configuration file cannot be changed on the page", http("/api/stream/delete", {"id": "gps1"}, token=token)[1].get("ok") is False)
+code, answer = http("/api/stream", {"id": "gps2", "name": "GPS two", "transport": "udp", "bind": "127.0.0.1", "port": gps2_port, "roles": "position, motion, time", "priority": 2}, token=token)
+check("a stream that came from the configuration file can be edited on the page", answer.get("ok") and streams()["gps2"]["name"] == "GPS two"
+      and wait(lambda: streams()["gps2"]["state"] == "connected", 6), str(answer))
+
+# --- data found in the messages, and data IDs
+def signals(identity):
+    return {x["key"]: x for x in http("/api/signals?id=%s" % identity)[1]}
+
+
+found = signals("gyro1")
+check("data is found automatically in NMEA sentences", found.get("HEHDT:heading.true", {}).get("value") == 339.5 and found.get("HEROT:heading.rot_dpm", {}).get("value") == -2.5, str(list(found)))
+check("...with a suggested ID by meaning", found["HEHDT:heading.true"]["suggest"] == "nav.heading.true" and signals("gps1")["GPRMC:position.lat"]["suggest"] == "nav.position.lat")
+found = signals("local-devices")
+check("data is found automatically in MQTT messages", found.get("devices/pump1/state", {}).get("value") == "running", str(found))
+device2 = MQTTClient("127.0.0.1", plant.port, client_id="device2").start()
+device2.wait_connected()
+device2.publish("plant/tanks/fo1/status", json.dumps({"level": 68.5, "pump": {"on": True}}))
+check("...JSON payloads are taken apart into their values", wait(lambda: signals("tank-system").get("plant/tanks/fo1/status#level", {}).get("value") == 68.5
+                                                               and signals("tank-system").get("plant/tanks/fo1/status#pump.on", {}).get("value") is True, 5), str(signals("tank-system")))
+check("...and suggested as IDs from the topic", signals("tank-system")["plant/tanks/fo1/status#level"]["suggest"] == "plant.tanks.fo1.status.level")
+code, answer = http("/api/data", {"id": "nav.heading.true", "name": "Heading", "stream": "gyro1", "key": "HEHDT:heading.true", "unit": "deg"}, token=token)
+check("a data ID is made", answer.get("ok"), str(answer))
+check("its value is published under <vessel>/data/...", wait(lambda: js("testship/data/nav/heading/true").get("value") == 339.5 and js("testship/data/nav/heading/true").get("unit") == "deg"
+                                                             and js("testship/data/nav/heading/true").get("stream") == "gyro1", 6), str(js("testship/data/nav/heading/true")))
+http("/api/data", {"id": "tank.fo1.level", "stream": "tank-system", "key": "plant/tanks/fo1/status#level", "unit": "%"}, token=token)
+http("/api/data", {"id": "wind.speed.any", "stream": "wind1", "key": "*MWV:wind.apparent_speed_kn"}, token=token)
+device2.publish("plant/tanks/fo1/status", json.dumps({"level": 67.0, "pump": {"on": False}}))
+check("an MQTT value gets its ID; a key with * matches any talker", wait(lambda: js("testship/data/tank/fo1/level").get("value") == 67.0 and js("testship/data/wind/speed/any").get("value") == 12.5, 6),
+      str(js("testship/data/tank/fo1/level")) + str(js("testship/data/wind/speed/any")))
+listed = {p["id"]: p for p in http("/api/state")[1]["data"]}
+check("the data ID list shows stream, key, value and age", listed["nav.heading.true"]["value"] == 339.5 and listed["nav.heading.true"]["stream_name"] == "gyro1"
+      and listed["nav.heading.true"]["age_s"] is not None and signals("gyro1")["HEHDT:heading.true"]["ids"] == ["nav.heading.true"], str(listed.get("nav.heading.true")))
+check("a bad ID or a taken ID is refused with the reason", "small letters" in http("/api/data", {"id": "Nav Heading", "stream": "gyro1", "key": "x"}, token=token)[1].get("text", "")
+      and "already used" in http("/api/data", {"id": "nav.heading.true", "stream": "gps1", "key": "x"}, token=token)[1].get("text", ""))
+code, answer = http("/api/data", {"id": "nav.hdg", "old_id": "nav.heading.true", "name": "Heading", "stream": "gyro1", "key": "HEHDT:heading.true"}, token=token)
+check("a data ID can be renamed", answer.get("ok") and "nav.hdg" in {p["id"] for p in http("/api/state")[1]["data"]} and "nav.heading.true" not in {p["id"] for p in http("/api/state")[1]["data"]})
+check("a stream that data IDs use cannot be removed", "data IDs still use" in http("/api/stream/delete", {"id": "gyro1"}, token=token)[1].get("text", ""))
+http("/api/data/delete", {"id": "wind.speed.any"}, token=token)
+check("a removed data ID is taken off the broker too", "wind.speed.any" not in {p["id"] for p in http("/api/state")[1]["data"]} and wait(lambda: seen.get("testship/data/wind/speed/any") == b"", 5))
+device2.stop()
 saved_path = os.path.join(tmp, "streams", "streams.json")
 saved = json.load(open(saved_path))
 check("streams and brokers are saved (file only readable by the collector)",
-      {x["id"] for x in saved["streams"]} == {"engine-plc", "tank-system", "alarm-panel", "local-devices", "gps-3"} and saved["brokers"][0]["settings"]["password"] == "s3cret"
+      {"engine-plc", "tank-system", "alarm-panel", "local-devices", "gps-3", "gps1", "gyro1"} <= {x["id"] for x in saved["streams"]} and saved["brokers"][0]["settings"]["password"] == "s3cret"
+      and {p["id"] for p in saved["data"]} == {"nav.hdg", "tank.fo1.level"} and "gps1" in saved["imported"]
       and oct(os.stat(saved_path).st_mode & 0o777) == "0o600", str([x["id"] for x in saved["streams"]]))
 http("/api/stream/delete", {"id": "alarm-panel"}, token=token)
 check("a removed stream is gone from the page and the file", "alarm-panel" not in streams() and "alarm-panel" not in {x["id"] for x in json.load(open(saved_path))["streams"]})

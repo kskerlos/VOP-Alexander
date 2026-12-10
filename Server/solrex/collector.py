@@ -280,8 +280,7 @@ class Collector:
         self.rawlog = RawLog(folder, int(get("raw_log_keep_days", "30"))) if folder else None
         port = int(get("forward_tcp_port", "0"))
         self.forward = Forwarder(str(get("forward_bind", "0.0.0.0")).strip(), port) if port else None
-        self.sources = [Source(name.split(":", 1)[1].strip(), cfg[name], self.on_line)
-                        for name in cfg.sections() if name.startswith("nmea:")]
+        self.sources = []         # filled by the stream manager (NMEA streams)
         self.values = {}          # (source, group) -> {field: (value, monotonic time)}
         self.dirty = set()        # (source, group) changed since the last publish
         self.selected = {}        # group -> source name, or None when no source is fresh
@@ -302,6 +301,10 @@ class Collector:
                 self.web = Web(self, web)
             except OSError as error:
                 log.error("the data streams page cannot start: %s", error)
+
+    def ini_sources(self):
+        """[nmea:<name>] sections of the configuration file: (name, section)."""
+        return [(name.split(":", 1)[1].strip(), self.cfg[name]) for name in self.cfg.sections() if name.startswith("nmea:")]
 
     def _on_connect(self, _client):
         self._republish = True    # the broker may have been restarted: send every retained value again
@@ -331,6 +334,7 @@ class Collector:
         except (ValueError, IndexError):
             source.garbage += 1
             return
+        self.streams.nmea_data(source.label, sentence, decoded)
         if decoded:
             now = time.monotonic()
             with self.lock:
@@ -401,16 +405,14 @@ class Collector:
         self.mqtt.publish(self.key + "/collector/status", json.dumps(status, separators=(",", ":")), retain=True)
 
     def run(self):
-        log.info("SOLREX collector %s for '%s': %d NMEA sources", __version__, self.key, len(self.sources))
-        for s in self.sources:
-            log.info("  %-10s %-34s priority %d  roles %s", s.label, s.describe(), s.priority, ",".join(s.roles))
+        log.info("SOLREX collector %s for '%s'", __version__, self.key)
         self.mqtt.start()
         if self.forward:
             self.forward.start()
             log.info("forwarding all sentences on TCP port %d", self.forward.port)
-        for s in self.sources:
-            s.start()
         self.streams.start()
+        for s in self.sources:
+            log.info("  %-10s %-34s priority %d  roles %s", s.label, s.describe(), s.priority, ",".join(s.roles))
         if self.web:
             self.web.start()
         last_status = 0

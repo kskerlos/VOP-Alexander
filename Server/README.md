@@ -1,6 +1,6 @@
 # ALEXANDER – vessel server (SOLREX)
 
-Version 0.3.2 · 10 December 2026
+Version 0.4.0 · 10 December 2026
 
 The Linux server on board is the place where all data and data streams of the vessel come
 together. This folder is everything that runs on it. Python 3 only, nothing to install from
@@ -41,8 +41,34 @@ switch off and remove streams and brokers, and open a **terminal per stream** th
 traffic live – NMEA sentences, Modbus questions and answers in hex with their meaning, MQTT topics
 and payloads, and every error. Pause, clear, filter. Each line has a running number and UTC time.
 
-Streams made on the page are kept in `/var/lib/solrex/streams.json`; the NMEA sources written in
-`vessel.ini` are listed too and are changed there.
+Everything made on the page is kept in `/var/lib/solrex/streams.json`. NMEA sources written in
+`vessel.ini` are taken over once and are ordinary streams from then on: every stream can be edited,
+switched off and removed on the page.
+
+## Data IDs
+
+The collector looks into the messages of every stream and lists the data it finds (button **Data**
+on a stream):
+
+| Stream | What is found | Key inside the stream |
+|---|---|---|
+| NMEA | every value of a known sentence; of other sentences every field by its number | `HEHDT:heading.true` · `IIXDR:f2` |
+| MQTT | a plain payload as one value; a JSON payload taken apart into its members | `tanks/fo/1/level` · `tanks/fo/1/status#level` |
+| Modbus | every item read | `me1_rpm` |
+
+A **data ID** pairs one such key of one stream with an ID of your own, for example
+`nav.heading.true` ← stream `gyro1`, key `HEHDT:heading.true`. The page proposes an ID for each key
+(by meaning for NMEA, from the topic for MQTT, from stream and item for Modbus); one click gives it,
+"Give IDs to all" does a whole stream. In a key, `*` stands for any text (`*HDT:heading.true` = any
+talker). IDs can be renamed, edited and removed in the **Data IDs** list.
+
+Each data ID is published on the on-board broker, retained, at once when the value changes and at
+least once a second while it arrives:
+
+`alexander/data/<id with / for .>` = `{ts, id, value, unit, stream}`, e.g. `alexander/data/nav/heading/true`
+
+The ID is the stable handle for what comes next (routing): a consumer asks for `nav.heading.true`
+and does not need to know which device or protocol it comes from.
 
 Published by the new stream kinds:
 
@@ -111,7 +137,7 @@ over the remote SSH of SOLREX Link, which is not touched by it.
 ## Test without a ship
 
 ```
-python3 tests/selftest.py                    # 54 checks: MQTT, collector, failover, data streams
+python3 tests/selftest.py                    # 67 checks: MQTT, collector, failover, data streams, data IDs
 python3 tests/minibroker.py 1883             # small test broker (tests only – on board use Mosquitto)
 python3 tools/nmea-sim.py                    # GPS, gyro and two wind stations off Jeddah by UDP
 python3 -m solrex.collector --config config/alexander.ini
