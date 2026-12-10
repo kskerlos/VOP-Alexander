@@ -197,6 +197,27 @@ with open(easy, "w") as handle:
     handle.write("[vessel]\nkey = testship\n[link]\nhost = 127.0.0.1\nport = %d\nuser = easy\nkey = K7MP x3rd 9hqa-w2fe-n8ts-b4yc-u6vj-z5gd\n" % shore.port)
 code, out, err = call(easy, "ping")
 check("a key in the easy-to-type form works (dashes, spaces and capitals do not matter)", code == 0 and "running" in out, out + err)
+import solrexlink.agent as agent_module  # noqa: E402
+
+
+class ShiftedClock:                               # the vessel's clock 8.5 hours ahead, as met on the first real server
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    @staticmethod
+    def time():
+        return time.time() + 30610
+
+
+real_clock, agent_module.time = agent_module.time, ShiftedClock()
+wait(lambda: st().get("ts", 0) > time.time() + 30000, 6)
+code, out, err = call(good, "ping")
+check("vessel clock hours off: requests still work (stamped with the vessel's time) and the client says so",
+      code == 0 and "running" in out and "vessel clock" in err, out + err)
+code, out, err = call(good, "status")
+check("...and status names the clock difference instead of a negative age", "CLOCK" in out and "ahead of" in out and "-" not in out.split("\n")[0], out)
+agent_module.time = real_clock
+wait(lambda: abs(st().get("ts", 0) - time.time()) < 60, 6)
 code, out, err = call(good, "status")
 check("status shows health, services and events", code == 0 and "ONLINE" in out and "GAVE UP" in out and "memory" in out and "last events" in out, out + err)
 code, out, err = call(bad, "--timeout", "3", "restart", "stubborn")

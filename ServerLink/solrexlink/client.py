@@ -50,13 +50,20 @@ def render(vessel, status):
     if not status.get("online"):
         return "%s: OFFLINE (the vessel server's Link is not connected to the broker)" % vessel
     age = time.time() - status.get("ts", 0)
+    clock = ""
+    if abs(age) > 120:                        # a live status is never that old: the two clocks differ
+        clock = "\n  CLOCK: the vessel server's clock is %s %s this computer's - set the time on the server" % (
+            _span(abs(age)), "ahead of" if age < 0 else "behind")
+        age = 0
     ssh, h = status.get("ssh", {}), status.get("health", {})
     if ssh.get("open"):
         access = "OPEN" + (" until %s (by %s)" % (time.strftime("%H:%M %Z", time.localtime(ssh["until"])), ssh.get("granted_by") or "?")
                            if ssh.get("until") else " (no grant required)")
     else:
         access = "CLOSED on board"
-    lines = ["%s: ONLINE   Link %s, running %s   (status %d s old)" % (vessel, status.get("version", "?"), _span(time.time() - status.get("started", time.time())), age),
+    lines = ["%s: ONLINE   Link %s, running %s%s%s" % (vessel, status.get("version", "?"),
+                                                    _span(max(0, status.get("ts", 0) - status.get("started", status.get("ts", 0)))),
+                                                    "" if clock else "   (status %d s old)" % age, clock),
              "  remote SSH: %s, %d session(s)" % (access, len(ssh.get("sessions", [])))]
     for s in ssh.get("sessions", []):
         lines.append("      %s since %s" % (s.get("user"), time.strftime("%H:%M", time.localtime(s.get("since", 0)))))
@@ -113,7 +120,7 @@ def main():
     s = cfg["link"]
     user, key = s.get("user", "").strip().lower(), s.get("key", "").strip()
     rid = secrets.token_hex(8)
-    state = {"status": None, "reply": None}
+    state = {"status": None, "reply": None, "offset": 0.0}
     opened, got_status, got_reply, done = threading.Event(), threading.Event(), threading.Event(), threading.Event()
     out = sys.stdout.buffer
 
@@ -131,6 +138,12 @@ def main():
                 state["status"] = json.loads(payload.decode())
             except ValueError:
                 return
+            # Requests carry a time stamp that the vessel checks against ITS clock. A vessel server's clock
+            # can be hours off (no time source on board), so when it differs from this computer we stamp
+            # requests with the vessel's own time, taken from its live status.
+            if state["status"].get("online") and state["status"].get("ts"):
+                difference = state["status"]["ts"] - time.time()
+                state["offset"] = difference if abs(difference) > 30 else 0.0
             got_status.set()
             if args.command == "watch":
                 print("\033[2J\033[H" + render(vessel, state["status"]), flush=True)
@@ -172,8 +185,13 @@ def main():
         say("[link] user and key are missing in %s" % args.config)
         return 2
 
+    got_status.wait(4)
+    if state["offset"]:
+        say("note: the vessel clock is %s %s this computer's; using the vessel's time for the request"
+            % (_span(abs(state["offset"])), "ahead of" if state["offset"] > 0 else "behind"))
+
     def request(action, arg=""):
-        stamp, nonce = int(time.time()), secrets.token_hex(12)
+        stamp, nonce = int(time.time() + state["offset"]), secrets.token_hex(12)
         body = dict(user=user, id=rid, ts=stamp, nonce=nonce, action=action, arg=arg,
                     mac=sign(key, vessel, user, rid, stamp, nonce, action, arg))
         body["from"] = socket.gethostname()

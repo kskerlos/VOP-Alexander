@@ -1,6 +1,6 @@
 # SOLREX Link – ALEXANDER
 
-Version 0.3.4 · 10 December 2026
+Version 0.3.5 · 10 December 2026
 
 A small, independent app on the vessel server. It is the line to the server and the thing
 that keeps the server alive. It shares no code, no folder, no user and no update with the
@@ -138,7 +138,7 @@ before back by itself.
 ## Test without a ship
 
 ```
-python3 tests/selftest.py      # 53 checks: monitor, watchdogs, remote actions, SSH transport, trace, dashboard
+python3 tests/selftest.py      # 55 checks: monitor, watchdogs, remote actions, SSH transport, trace, dashboard
 ```
 
 ## Limits of this version
