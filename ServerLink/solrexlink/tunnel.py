@@ -12,6 +12,7 @@ sender down instead of filling the broker.
 import queue
 import struct
 import threading
+import time
 
 CHUNK = 16384
 ACK_EVERY = 65536             # the receiver confirms after this many delivered bytes
@@ -27,6 +28,8 @@ class Link:
         self.bytes_out = self.bytes_in = 0
         self._tx_seq = 0
         self._rx_next = 1
+        self.last_rx = time.monotonic()       # when the other side was last heard
+        self.keepalive_seen = False           # the other side sends 'K' frames (clients from 0.5.5)
         self._tx_lock = threading.Lock()
         self._flow = threading.Condition()
         self._acked = 0
@@ -43,6 +46,11 @@ class Link:
 
     def send_open(self):
         self._frame(b"O")
+
+    def send_keepalive(self):
+        """'I am still here': lets the vessel free the session of a client that died without a word."""
+        if not self.closed.is_set():
+            self._frame(b"K")
 
     def send_data(self, data):
         """Blocks while the other side is behind. False when the session is closed."""
@@ -86,7 +94,10 @@ class Link:
             self._rx_next = 1 << 40
             return
         self._rx_next += 1
-        if kind == b"D":
+        self.last_rx = time.monotonic()
+        if kind == b"K":
+            self.keepalive_seen = True
+        elif kind == b"D":
             self._inbox.put(payload)
         elif kind == b"A" and len(payload) == 8:
             with self._flow:

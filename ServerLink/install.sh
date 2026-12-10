@@ -79,6 +79,8 @@ chmod -R u=rwX,go=rX "$NEW"; chmod 755 "$BASE" "$REL" "$NEW/install.sh"
 runuser -u solrex-link -- sh -c "cd '$NEW' && python3 -c 'import solrexlink.agent, solrexlink.client, solrexlink.grant'" \
     || { echo "the new release does not load for the user solrex-link - nothing changed"; rm -rf "$NEW"; exit 1; }
 
+# 0.5.5: four remote sessions at a time (the old default of two is used up by one deploy plus the dashboard window)
+[ -f "$CONF" ] && sed -i -E 's/^max_sessions( *)= *2( .*)?$/max_sessions\1= 4\2/' "$CONF"
 if [ ! -f "$CONF" ]; then
     cp "$HERE/config/link.ini" "$CONF"
     DASH="$(python3 "$HERE/tools/configure.py" --new-password)"

@@ -127,7 +127,8 @@ class Agent:
         self.actions_require_grant = s.getboolean("actions_require_grant", fallback=False)
         self.allow_reboot = s.getboolean("allow_reboot", fallback=True)
         self.grant_file = s.get("grant_file", grant.DEFAULT_FILE).strip()
-        self.max_sessions = s.getint("max_sessions", fallback=2)
+        self.max_sessions = s.getint("max_sessions", fallback=4)
+        self.session_idle = s.getint("session_idle_seconds", fallback=75)
         self.skew = s.getfloat("max_clock_skew", fallback=300)        # only for requests of versions before 0.4.0
         self.accept_stamped = s.getboolean("accept_stamped", fallback=True)
         self.ticket_seconds = s.getfloat("ticket_seconds", fallback=60)
@@ -497,6 +498,9 @@ class Agent:
         while not self.stop.wait(1):
             now = time.monotonic()
             notify("WATCHDOG=1")
+            for session in list(self.sessions.values()):       # a client that died without closing: free its slot
+                if session.link.keepalive_seen and now - session.link.last_rx > self.session_idle:
+                    session.link.close("the client went silent (no sign of life for %d s)" % self.session_idle)
             is_open, left, by = grant.read(self.grant_file)
             if was_open is not None and is_open != was_open:
                 if is_open:

@@ -13,6 +13,12 @@ NAME="$(printf '%s' "$VESSEL" | awk '{print toupper(substr($0,1,1)) substr($0,2)
 TITLE="SOLREX $NAME"
 APP="$HOME/Applications/$TITLE.app"
 
+# the Link client on this Mac, refreshed from this folder (from 0.5.5 it gives its session back when ssh ends it)
+if [ -d "$HOME/.solrex/link" ]; then
+    rm -rf "$HOME/.solrex/link/solrexlink"
+    cp -R "$HERE/solrexlink" "$HOME/.solrex/link/"
+    find "$HOME/.solrex/link" -name __pycache__ -prune -exec rm -rf {} + 2>/dev/null || true
+fi
 echo "1. Sign-in to the server without a password (the app cannot type one)"
 if ssh -o BatchMode=yes -o ConnectTimeout=60 "$VESSEL" true 2>/dev/null; then
     echo "   ok: ssh $VESSEL already signs in with a key"

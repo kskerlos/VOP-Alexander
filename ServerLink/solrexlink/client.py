@@ -16,6 +16,7 @@ import argparse
 import json
 import os
 import secrets
+import signal
 import socket
 import sys
 import threading
@@ -219,6 +220,12 @@ def main():
         return 0 if state["reply"].get("ok") else 1
 
     # ---- proxy: carry one SSH connection
+    # ssh ends its ProxyCommand with a signal, not by closing the pipe: tell the vessel, or the session keeps its slot
+    def leave(_number, _frame):
+        threading.Thread(target=link.close, args=("closed by the client",), daemon=True).start()
+
+    for number in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, leave)
     if not mqtt.subscribe("%s/s/%s/down" % (base, rid), qos=1, wait=10):
         say("the broker did not confirm the subscription (check the user's rights on the broker)")
         return 2
@@ -246,8 +253,18 @@ def main():
         except OSError:
             link.close("closed by the client")
 
+    def alive():                              # the vessel frees the session if these stop (this computer asleep, killed, offline)
+        every = float(os.environ.get("SOLREX_KEEPALIVE", "20"))
+        while not done.wait(every):
+            try:
+                link.send_keepalive()
+            except OSError:
+                return
+
     threading.Thread(target=pump, daemon=True).start()
-    done.wait()
+    threading.Thread(target=alive, daemon=True).start()
+    while not done.wait(0.5):                 # (a plain wait() would hold back the signals below)
+        pass
     end = time.time() + 5
     while mqtt.pending() and time.time() < end:
         time.sleep(0.05)

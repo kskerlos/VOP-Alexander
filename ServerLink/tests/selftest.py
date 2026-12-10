@@ -7,6 +7,7 @@ import configparser
 import hashlib
 import json
 import os
+os.environ["SOLREX_KEEPALIVE"] = "1"
 import socket
 import subprocess
 import sys
@@ -92,7 +93,7 @@ cfg = configparser.ConfigParser(interpolation=None)
 cfg.read_dict({
     "vessel": {"key": "testship"},
     "link": {"host": "127.0.0.1", "port": str(shore.port), "target_host": "127.0.0.1", "target_port": str(echo.getsockname()[1]),
-             "grant_file": grant_file, "audit_log": audit, "alive_file": alive, "max_sessions": "1",
+             "grant_file": grant_file, "audit_log": audit, "alive_file": alive, "max_sessions": "1", "session_idle_seconds": "5",
              "status_interval": "1", "check_interval": "0.5", "disks": "/", "settings_file": os.path.join(tmp, "settings", "mqtt.ini")},
     "dashboard": {"bind": "127.0.0.1", "port": "0", "password": "pw"},
     "keys": {"kostas": key, "easy": "k7mp-x3rd-9hqa-w2fe-n8ts-b4yc-u6vj-z5gd"},
@@ -352,6 +353,26 @@ try:
 except subprocess.TimeoutExpired:
     p.kill()
     check("closing the grant on board ends the running session", False, "client still running")
+
+# a client that is ended by ssh (signal) or dies must give its slot back
+wait(lambda: not st().get("ssh", {}).get("sessions"), 6)
+grant.write(grant_file, 3600, "Chief Engineer")
+wait(lambda: st().get("ssh", {}).get("open") is True, 6)
+p = client(good, "proxy")
+p.stdout.read(14)
+p.terminate()
+check("a client ended by a signal (as ssh does) closes its session at once", wait(lambda: not st().get("ssh", {}).get("sessions"), 4), str(st().get("ssh")))
+p = client(good, "proxy")
+p.stdout.read(14)
+time.sleep(2.5)
+alive = bool(st().get("ssh", {}).get("sessions"))
+time.sleep(4.5)
+check("a quiet session stays open while its client shows signs of life", alive and bool(st().get("ssh", {}).get("sessions")), str(st().get("ssh")))
+p.kill()
+check("a client that dies without a word loses its slot after the idle time", wait(lambda: not st().get("ssh", {}).get("sessions"), 12), str(st().get("ssh")))
+code, out, err = call(good, "--timeout", "6", "ping")
+check("...and the slot can be used again", code == 0, out + err)
+grant.write(grant_file, 0, "Chief Engineer")
 
 # ------------------------------------------------------------------ 5. trace and dashboard
 print("\n5. Trace and dashboard")
