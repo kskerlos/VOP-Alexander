@@ -38,11 +38,15 @@ NEW="$REL/$STAMP"
 mkdir -p "$NEW"
 cp -R "$HERE/solrex" "$HERE/tools" "$HERE/systemd" "$HERE/config" "$HERE/tests" "$HERE/VERSION" "$HERE/install.sh" "$HERE/README.md" "$NEW/"
 find "$NEW" -name __pycache__ -type d -prune -exec rm -rf {} +
-chown -R root:root "$NEW"; chmod -R go-w "$NEW"
+chown -R root:root "$NEW"
+# Readable by the service user whatever the modes were on the computer the files came from
+# (files sent from a Mac can arrive readable by their owner only: the service then cannot load its own code).
+chmod -R u=rwX,go=rX "$NEW"; chmod 755 "$BASE" "$REL" "$NEW/install.sh"
 
 # a release that does not even load is never switched on
-( cd "$NEW" && python3 -c 'import solrex.collector' ) \
-    || { echo "the new release does not load - nothing changed"; rm -rf "$NEW"; exit 1; }
+# a release that the service user cannot load is never switched on (tested as that user, not as root)
+runuser -u solrex -- sh -c "cd '$NEW' && python3 -c 'import solrex.collector'" \
+    || { echo "the new release does not load for the user solrex - nothing changed"; rm -rf "$NEW"; exit 1; }
 
 if [ ! -f /etc/solrex/vessel.ini ]; then
     cp "$HERE/config/alexander.ini" /etc/solrex/vessel.ini

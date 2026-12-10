@@ -70,10 +70,14 @@ WAS_CONNECTED=0
 mkdir -p "$NEW"
 cp -R "$HERE/solrexlink" "$HERE/tools" "$HERE/systemd" "$HERE/config" "$HERE/tests" "$HERE/VERSION" "$HERE/install.sh" "$HERE/README.md" "$NEW/"
 find "$NEW" -name __pycache__ -type d -prune -exec rm -rf {} +
-chown -R root:root "$NEW"; chmod -R go-w "$NEW"; chmod 755 "$NEW/install.sh"
+chown -R root:root "$NEW"
+# Readable by the service user whatever the modes were on the computer the files came from
+# (files sent from a Mac can arrive readable by their owner only: the service then cannot load its own code).
+chmod -R u=rwX,go=rX "$NEW"; chmod 755 "$BASE" "$REL" "$NEW/install.sh"
 
-( cd "$NEW" && python3 -c 'import solrexlink.agent, solrexlink.client, solrexlink.grant' ) \
-    || { echo "the new release does not load - nothing changed"; rm -rf "$NEW"; exit 1; }
+# a release that the service user cannot load is never switched on (tested as that user, not as root)
+runuser -u solrex-link -- sh -c "cd '$NEW' && python3 -c 'import solrexlink.agent, solrexlink.client, solrexlink.grant'" \
+    || { echo "the new release does not load for the user solrex-link - nothing changed"; rm -rf "$NEW"; exit 1; }
 
 if [ ! -f "$CONF" ]; then
     cp "$HERE/config/link.ini" "$CONF"

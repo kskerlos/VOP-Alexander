@@ -208,6 +208,8 @@ class Agent:
             event, client_id, address, user, detail = found
             if client_id.startswith("solrex-link-test-"):
                 return
+            if client_id == "<unknown>" and event == "disconnected":
+                return                                # a port check (the Link's own watchdog), not a client
             with self.lock:
                 entry = self.clients.setdefault(client_id, dict(id=client_id, address="", user="", count=0, connected=False, at=0, reason=""))
                 entry["at"] = clock.stopwatch()

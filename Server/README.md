@@ -1,6 +1,6 @@
 # ALEXANDER – vessel server (SOLREX)
 
-Version 0.3.0 · 10 December 2026
+Version 0.3.1 · 10 December 2026
 
 The Linux server on board is the place where all data and data streams of the vessel come
 together. This folder is everything that runs on it. Python 3 only, nothing to install from

@@ -370,7 +370,8 @@ check("trace has broker connected, grant opened and closed, Link started",
 for text in ("1765300000: New client connected from 192.168.10.21:51522 as vop-bridge (p2, c1, k60, u'vop').",
              "1765300001: New client connected from 192.168.10.30:40112 as ipad-captain (p2, c1, k60, u'vop').",
              "1765300050: Client ipad-captain has exceeded timeout, disconnecting.",
-             "1765300060: Client <unknown> disconnected, not authorised."):
+             "1765300060: Client <unknown> disconnected, not authorised.",
+             "1765300061: Client <unknown> closed its connection."):
     feeder.publish("$SYS/broker/log/N", text)
 feeder.publish("$SYS/broker/clients/connected", "4")
 URL = "http://127.0.0.1:%d" % agent.dashboard.port
@@ -413,6 +414,7 @@ check("commissioning note is added to the trace", code == 200 and any(e["kind"] 
 check("trace has the client events and the wrong dashboard password",
       any(e["kind"] == "client" and e["event"] == "connected" and e["who"] == "vop-bridge" for e in trace_now)
       and any(e["kind"] == "client" and e["event"] == "refused" for e in trace_now)
+      and not any(e["kind"] == "client" and e["event"] == "disconnected" and e["who"] == "<unknown>" for e in trace_now)
       and any(e["kind"] == "dashboard" and e["event"] == "wrong password" for e in trace_now))
 code, text = http("/api/trace.csv")
 check("trace downloads as CSV", code == 200 and text.startswith("n,\"time (UTC, vessel clock)\",stopwatch s,kind,event,who,detail") and "GPS 1 checked" in text)
