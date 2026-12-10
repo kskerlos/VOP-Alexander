@@ -1,6 +1,6 @@
 # ALEXANDER – vessel server (SOLREX)
 
-Version 0.3.1 · 10 December 2026
+Version 0.3.2 · 10 December 2026
 
 The Linux server on board is the place where all data and data streams of the vessel come
 together. This folder is everything that runs on it. Python 3 only, nothing to install from
@@ -111,7 +111,7 @@ over the remote SSH of SOLREX Link, which is not touched by it.
 ## Test without a ship
 
 ```
-python3 tests/selftest.py                    # 53 checks: MQTT, collector, failover, data streams
+python3 tests/selftest.py                    # 54 checks: MQTT, collector, failover, data streams
 python3 tests/minibroker.py 1883             # small test broker (tests only – on board use Mosquitto)
 python3 tools/nmea-sim.py                    # GPS, gyro and two wind stations off Jeddah by UDP
 python3 -m solrex.collector --config config/alexander.ini

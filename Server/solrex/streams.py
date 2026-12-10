@@ -175,9 +175,18 @@ class NmeaStream(Stream):
 
     def summary(self):
         if self.source:
-            state = "connected" if self.source.connected else "connecting"
-            if (state, self.source.detail) != (self.state, self.detail):
-                self.set_state(state if self.source.connected or not self.source.detail else "error", self.source.detail)
+            # green only while sentences really arrive: an open port with nothing on it is "waiting"
+            age = None if self.traffic.last_rx is None else time.monotonic() - self.traffic.last_rx
+            if not self.source.connected:
+                state, detail = ("error" if self.source.detail else "connecting"), self.source.detail
+            elif age is None:
+                state, detail = "waiting", "port open, nothing received yet"
+            elif age > 15:
+                state, detail = "waiting", "no data any more"
+            else:
+                state, detail = "connected", "receiving"
+            if (state, detail) != (self.state, self.detail):
+                self.set_state(state, detail)
         out = super().summary()
         if self.source:
             out["errors"] = self.source.bad_checksum + self.source.garbage

@@ -9,6 +9,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 LCONF=/etc/solrex-link/link.ini
 
 echo "== 1. collector"
+[ -f /etc/solrex/vessel.ini ] && python3 "$HERE/Server/tools/remove-examples.py" /etc/solrex/vessel.ini | sed 's/^/   /'
 bash "$HERE/Server/install.sh" 2>&1 | sed 's/^/   /'
 
 echo "== 2. on-board MQTT broker"

@@ -290,7 +290,7 @@ check("editing a stream changes its topics and keeps the terminal's history",
       and not any("fw1" in l["text"] for l in traffic("tank-system")) and any("71.5" in l["text"] for l in traffic("tank-system")))
 code, answer = http("/api/stream", {"type": "nmea", "name": "GPS 3", "transport": "udp", "bind": "127.0.0.1", "port": free_port(socket.SOCK_DGRAM), "roles": "position", "priority": 5}, token=token)
 gps3_port = streams()["gps-3"]["settings"]["port"]
-wait(lambda: streams()["gps-3"]["state"] == "connected", 5)
+check("an open port with nothing on it is shown as waiting, not as connected", wait(lambda: streams()["gps-3"]["state"] == "waiting", 5), str(streams().get("gps-3")))
 udp.sendto(nm("GPGLL,2128.2000,N,03906.0000,E,123519,A"), ("127.0.0.1", gps3_port))
 check("an NMEA stream added on the page receives and decodes", wait(lambda: any("$GPGLL" in l["text"] for l in traffic("gps-3")) and js("testship/nmea/gps-3/position").get("lat") == 21.47, 6), str(streams().get("gps-3")))
 check("streams defined in the configuration file cannot be changed on the page", http("/api/stream/delete", {"id": "gps1"}, token=token)[1].get("ok") is False)

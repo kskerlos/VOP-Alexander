@@ -187,7 +187,7 @@ let token="",state=null,open={},built="";
 if(location.pathname.startsWith("/streams"))$("#nav").innerHTML='<a href="/">Overview</a><a href="/#mqtt">MQTT settings</a><a href="/#trace">Trace</a><a class="on" href="/streams/">Data streams</a>';
 const span=s=>{s=Math.max(0,Math.floor(s));const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return d?`${d}d ${h}h`:h?`${h}h ${m}m`:m?`${m}m`:`${s}s`};
 async function post(path,body){const r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json","X-Solrex-Token":token},body:JSON.stringify(body)});return r.json()}
-const dot=s=>s.state=="connected"?"ok":s.state=="off"||s.state=="stopped"?"":s.state=="error"?"bad":"warn";
+const dot=s=>s.state=="connected"?"ok":s.state=="off"||s.state=="stopped"||(s.state=="waiting"&&s.age_s==null)?"":s.state=="error"?"bad":"warn";
 function numbers(s){return `<span>in <b>${s.rx}</b></span>${s.type=="modbus"?`<span>out <b>${s.tx}</b></span>`:""}<span>errors <b>${s.errors}</b></span><span><b>${s.rate}</b>/s</span><span>last ${s.age_s==null?"<b>never</b>":"<b>"+(s.age_s<100?s.age_s.toFixed(1)+" s":span(s.age_s))+"</b> ago"}</span>`}
 function draw(){const s=state,key=JSON.stringify(s.streams.map(x=>[x.id,x.name,x.type,x.fixed,x.enabled]))+JSON.stringify(s.brokers.map(b=>[b.id,b.name,b.fixed,b.target,b.streams]));
  if(key!=built){built=key;
