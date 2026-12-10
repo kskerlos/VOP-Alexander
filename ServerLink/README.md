@@ -166,3 +166,17 @@ python3 tests/selftest.py      # 68 checks: monitor, watchdogs, remote actions, 
 - If the server has no power, no network or a dead operating system, the Link is dead too.
   A hardware watchdog or a managed power outlet is the layer below this one.
 - The grant is a command on the server; opening it from the VOP screen comes later.
+
+## The dashboard in a window on the Mac, over MQTT
+
+    bash ServerLink/tools/make-mac-app.sh alexander
+
+makes `~/Applications/SOLREX Alexander.app`. Double-click: the app starts `ssh -N -L 18787:127.0.0.1:8787 alexander`
+(the same ssh-over-MQTT session as `ssh alexander`, so it is encrypted end to end and needs nothing new on the
+server) and shows the dashboard from the Mac's own 127.0.0.1 in a window with no address bar. Quit the app and
+the link closes. View › Connect Again (⌘K) after the vessel was offline.
+
+The app signs in with an SSH key (it cannot type the server password); the script offers to put the Mac's key
+on the server once. With Xcode's Swift compiler the app has a window of its own (`macapp/main.swift`); without,
+it is a launcher that opens the page in Chrome's app window or the default browser.
+Not in the app's own window: downloading the trace as CSV.
