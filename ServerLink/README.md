@@ -1,6 +1,6 @@
 # SOLREX Link – ALEXANDER
 
-Version 0.3.0 · 10 December 2026
+Version 0.3.1 · 10 December 2026
 
 A small, independent app on the vessel server. It is the line to the server and the thing
 that keeps the server alive. It shares no code, no folder, no user and no update with the

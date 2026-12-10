@@ -16,21 +16,27 @@ restart_later() {      # the Link may be carrying the SSH session that runs this
     systemd-run --quiet --on-active=5 --unit="solrex-link-restart-$(date +%s)" systemctl restart solrex-link.service
 }
 
-if [ "${1:-}" = "--verify" ]; then        # called by a timer after an update; $2 = release to go back to
-    PREV="${2:-}"
+if [ "${1:-}" = "--verify" ]; then        # called by a timer after an update; $2 = release to go back to, $3 = was it connected before
+    PREV="${2:-}"; WAS_CONNECTED="${3:-0}"
     NOW=$(date +%s); SEEN=$(cat /run/solrex-link/alive 2>/dev/null || echo 0)
-    if systemctl is-active --quiet solrex-link.service && [ $((NOW - SEEN)) -lt 30 ]; then
-        logger -t solrex-link "update check passed: the Link is running and connected"
+    ACTIVE=0; systemctl is-active --quiet solrex-link.service && ACTIVE=1
+    CONNECTED=0; [ $((NOW - SEEN)) -lt 30 ] && CONNECTED=1
+    # good: running, and connected - or not connected but the release before was not connected either
+    # (broker not set up yet, vessel offline): then the new release is not the reason
+    if [ "$ACTIVE" = 1 ] && { [ "$CONNECTED" = 1 ] || [ "$WAS_CONNECTED" != 1 ]; }; then
+        logger -t solrex-link "update check passed (running: yes, connected: $CONNECTED)"
         exit 0
     fi
-    if [ -n "$PREV" ] && [ -d "$PREV" ]; then
+    CUR="$(readlink -f "$BASE/current" 2>/dev/null || true)"
+    case "$PREV" in "$REL"/*) ;; *) PREV="" ;; esac          # only a real release folder
+    if [ -n "$PREV" ] && [ -d "$PREV" ] && [ "$PREV" != "$CUR" ]; then
         logger -t solrex-link "update check FAILED: going back to $(basename "$PREV")"
         ln -sfn "$PREV" "$BASE/current"
         cp "$PREV/systemd/solrex-link.service" /etc/systemd/system/
         systemctl daemon-reload
         systemctl restart solrex-link.service
     else
-        logger -t solrex-link "update check FAILED and there is no older release"
+        logger -t solrex-link "update check FAILED and there is no older release to go back to"
     fi
     exit 0
 fi
@@ -57,7 +63,9 @@ chown root:root /var/lib/solrex-link; chmod 755 /var/lib/solrex-link     # only 
 
 STAMP="$(date -u +%Y%m%d-%H%M%S)-$(cat "$HERE/VERSION")"
 NEW="$REL/$STAMP"
-OLD="$(readlink -f "$BASE/current" 2>/dev/null || true)"
+OLD=""; [ -e "$BASE/current" ] && OLD="$(readlink -f "$BASE/current")"      # empty on a first installation
+WAS_CONNECTED=0
+[ $(( $(date +%s) - $(cat /run/solrex-link/alive 2>/dev/null || echo 0) )) -lt 30 ] && WAS_CONNECTED=1
 mkdir -p "$NEW"
 cp -R "$HERE/solrexlink" "$HERE/tools" "$HERE/systemd" "$HERE/config" "$HERE/tests" "$HERE/VERSION" "$HERE/install.sh" "$HERE/README.md" "$NEW/"
 find "$NEW" -name __pycache__ -type d -prune -exec rm -rf {} +
@@ -91,6 +99,7 @@ PY
 if visudo -cf "$SUDOERS" >/dev/null; then install -m 440 -o root -g root "$SUDOERS" /etc/sudoers.d/solrex-link; else echo "WARNING: sudoers file not valid, not installed"; fi
 rm -f "$SUDOERS"
 
+[ -L "$BASE/current" ] && [ ! -e "$BASE/current" ] && rm -f "$BASE/current"      # a broken link: remove it first
 ln -sfn "$NEW" "$BASE/current"
 cp "$NEW/systemd/solrex-link.service" /etc/systemd/system/
 printf '#!/bin/sh\ncd /opt/solrex-link/current && exec /usr/bin/python3 -m solrexlink.grant "$@" --config %s\n' "$CONF" > /usr/local/bin/solrex-link-grant
@@ -101,9 +110,11 @@ systemctl daemon-reload
 if true; then
     systemctl enable --quiet solrex-link.service
     restart_later
-    [ -n "$OLD" ] && [ "$OLD" != "$NEW" ] && systemd-run --quiet --on-active=120 --unit="solrex-link-verify-$(date +%s)" "$NEW/install.sh" --verify "$OLD"
     echo "the Link (re)starts in 5 s (a remote session drops once and can reconnect)"
-    [ -n "$OLD" ] && echo "it is checked in 2 minutes; if it is not connected then, the release before comes back"
+    if [ -n "$OLD" ] && [ "$OLD" != "$NEW" ]; then
+        systemd-run --quiet --on-active=120 --unit="solrex-link-verify-$(date +%s)" /bin/bash "$NEW/install.sh" --verify "$OLD" "$WAS_CONNECTED"
+        echo "it is checked in 2 minutes; if it does not run (or lost the broker connection it had), the release before comes back"
+    fi
     grep -Eq "^[a-z0-9_]+ *= *[0-9a-fA-F]{32,}" "$CONF" || echo "no key in [keys] yet: remote SSH and remote restart stay refused until you add one"
 fi
 echo "installed SOLREX Link release $STAMP"
