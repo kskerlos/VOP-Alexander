@@ -146,6 +146,13 @@ class Web:
                         web.collector.broker_admin.delete(str(body.get("name", "")))
                     elif self.path == "/api/user":
                         return self._send(200, {"ok": True, "id": web.collector.users.put_user(body)})
+                    elif self.path in ("/api/user/reset", "/api/user/link"):
+                        token = web.collector.users.link(str(body.get("id", "")), reset=self.path.endswith("reset"))
+                        return self._send(200, {"ok": True, "link": web.user_link() + "p/" + token})
+                    elif self.path == "/api/user/password":
+                        web.collector.users.set_manual(str(body.get("id", "")), body.get("password"), body.get("admin_name"), body.get("admin_password"))
+                    elif self.path == "/api/users/manual":
+                        web.collector.users.set_switch(bool(body.get("on")))
                     elif self.path == "/api/user/delete":
                         web.collector.users.delete_user(str(body.get("id", "")))
                     elif self.path == "/api/level":
@@ -176,10 +183,15 @@ class Web:
         threading.Thread(target=self.server.serve_forever, name="web", daemon=True).start()
         log.info("data streams page on http://%s", self.address)
 
+    def user_link(self):
+        """Address of the password page as the people on board reach it: this server on the vessel's network."""
+        page = self.collector.userweb
+        return "http://%s:%d/" % (primary_ip() or "this-server", page.port) if page else ""
+
     def state(self):
         c = self.collector
         out = c.streams.summary()
-        out.update(onboard=c.broker_admin.summary(), vop=c.users.summary(), ip=primary_ip(), token=self.token, vessel=c.key, version=__version__, utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        out.update(onboard=c.broker_admin.summary(), vop=dict(c.users.summary(), page=self.user_link()), ip=primary_ip(), token=self.token, vessel=c.key, version=__version__, utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                    running_s=int(time.monotonic() - c.streams.started))
         return out
 
@@ -255,9 +267,10 @@ td{padding:6px 10px;border-bottom:1px solid #1a2a3d;vertical-align:middle}td.k,t
 <div class="view" id="view-users">
 <div class="tabs" style="margin-top:0"><a href="#users" data-sv="users-users">Users<b id="ucount"></b></a><a href="#users-levels" data-sv="users-levels">Levels<b id="lcount"></b></a></div>
 <div class="sv" id="sv-users-users">
-<h2 style="margin-top:14px">VOP users <span style="flex:1"></span><button class="s" id="adduser">+ User</button></h2>
+<h2 style="margin-top:14px">VOP users <span style="flex:1"></span><label class="check" style="margin:0;text-transform:none;letter-spacing:0;font-size:13px" title="When on, an Admin (level 2) or above may type a password for a user of the same or a lower level"><input type="checkbox" id="manual"> Manual passwords</label><button class="s" id="adduser">+ User</button></h2>
 <div class="card" style="padding:6px 8px"><div id="users"></div></div>
 <div class="hint">The people who use the VOP on this vessel. Each has a full name, a position and one level. The list is kept on this server and published for the VOP stations on <span class="idt" id="utopic"></span>.</div>
+<div class="hint"><b style="color:var(--text)">Passwords.</b> Each user sets the password alone, on board only: the first time and after Reset password with a personal link that works once, later at <span class="idt" id="upage"></span> with the current password. The links do not work from outside the vessel's network. <span id="manualhint"></span></div>
 </div>
 <div class="sv" id="sv-users-levels">
 <h2 style="margin-top:14px">Access levels <span style="flex:1"></span><button class="s" id="addlevel">+ Level</button></h2>
@@ -315,13 +328,26 @@ function loginForm(l){const v=l||{publish:[],read:[]};dialog(l?"Edit login":"New
  `<label>May publish to, one topic per line</label><textarea name="publish" style="min-height:70px" placeholder="devices/tank-system/#">${esc(v.publish.join("\n"))}</textarea><label>May read, one topic per line (can be empty)</label><textarea name="read" style="min-height:50px">${esc(v.read.join("\n"))}</textarea>`+f("Note (optional)","note",v.note),
  x=>post("api/login",{...x,old_name:l?l.name:""}))}
 $("#addlogin").onclick=()=>loginForm(null);
-function drawUsers(){const u=state.vop.users,l=state.vop.levels;$("#ucount").textContent=u.length||"";$("#lcount").textContent=l.length;$("#utopic").textContent=state.vessel+"/vop/users";
- $("#users").innerHTML=u.length?"<table><tr><th>Full name</th><th>Position</th><th>Level</th><th></th></tr>"+u.map(x=>`<tr><td style="font-weight:600">${esc(x.name)}</td><td>${esc(x.position)}</td><td><span class="idt">${x.level}</span> · ${esc(x.level_name)}</td><td style="text-align:right;white-space:nowrap"><button class="s" data-ue="${esc(x.id)}">Edit</button> <button class="s d" data-ud="${esc(x.id)}">Remove</button></td></tr>`).join("")+"</table>":'<div class="empty" style="padding:8px 10px">No users yet. Add the first one with + User.</div>';
+function drawUsers(){const u=state.vop.users,l=state.vop.levels;$("#ucount").textContent=u.length||"";$("#lcount").textContent=l.length;$("#utopic").textContent=state.vessel+"/vop/users";$("#upage").textContent=state.vop.page||"(password page not running)";if(document.activeElement!=$("#manual"))$("#manual").checked=state.vop.manual;
+ $("#manualhint").textContent=state.vop.manual?"Manual passwords is on: an Admin (level 2) or above may also type a password for a user of the same or a lower level, after giving the Admin's own name and password.":"With Manual passwords on, an Admin (level 2) or above may also type a password for a user.";
+ $("#users").innerHTML=u.length?"<table><tr><th>Full name</th><th>Position</th><th>Level</th><th>Password</th><th></th></tr>"+u.map(x=>`<tr><td style="font-weight:600">${esc(x.name)}</td><td>${esc(x.position)}</td><td><span class="idt">${x.level}</span> · ${esc(x.level_name)}</td>
+  <td>${x.has_password?`<span class="lv-ok">set</span>${x.password_by?` <span class="sub">by ${esc(x.password_by)}</span>`:""}`:x.link_waiting?'<span class="lv-warn">link handed out, not used yet</span>':'<span class="sub">none yet</span>'}</td>
+  <td style="text-align:right;white-space:nowrap">${x.has_password?`<button class="s" data-ur="${esc(x.id)}">Reset password</button>`:`<button class="s" data-ul="${esc(x.id)}">${x.link_waiting?"Show link":"Password link"}</button>`}${state.vop.manual?` <button class="s" data-um="${esc(x.id)}">Set password</button>`:""} <button class="s" data-ue="${esc(x.id)}">Edit</button> <button class="s d" data-ud="${esc(x.id)}">Remove</button></td></tr>`).join("")+"</table>":'<div class="empty" style="padding:8px 10px">No users yet. Add the first one with + User.</div>';
  $("#levels").innerHTML="<table><tr><th>Number</th><th>Name</th><th>Users</th><th></th></tr>"+l.map(x=>`<tr><td class="idt">${x.number}</td><td style="font-weight:600">${esc(x.name)}</td><td class="k">${x.users}</td><td style="text-align:right;white-space:nowrap">${x.fixed?'<span class="sub">fixed</span>':`<button class="s" data-ve="${x.number}">Edit</button> <button class="s d" data-vd="${x.number}">Remove</button>`}</td></tr>`).join("")+"</table>";
+ document.querySelectorAll("[data-ur]").forEach(b=>b.onclick=()=>userLink(b.dataset.ur,true));document.querySelectorAll("[data-ul]").forEach(b=>b.onclick=()=>userLink(b.dataset.ul,false));
+ document.querySelectorAll("[data-um]").forEach(b=>b.onclick=()=>manualForm(state.vop.users.find(x=>x.id==b.dataset.um)));
  document.querySelectorAll("[data-ue]").forEach(b=>b.onclick=()=>userForm(state.vop.users.find(x=>x.id==b.dataset.ue)));
  document.querySelectorAll("[data-ud]").forEach(b=>b.onclick=async()=>{const x=state.vop.users.find(y=>y.id==b.dataset.ud);if(confirm("Remove the user "+x.name+"?")){await post("api/user/delete",{id:x.id});tick()}});
  document.querySelectorAll("[data-ve]").forEach(b=>b.onclick=()=>levelForm(state.vop.levels.find(x=>x.number==b.dataset.ve)));
  document.querySelectorAll("[data-vd]").forEach(b=>b.onclick=async()=>{const r=await post("api/level/delete",{number:+b.dataset.vd});if(!r.ok)alert(r.text);tick()})}
+function linkBox(x,link,reset){$("#form").innerHTML=`<h3>${reset?"Password reset":"Password link"} · ${esc(x.name)}</h3><div class="sub">${reset?"The old password is gone. ":""}Give this link to ${esc(x.name)}. It opens the page to set a password, works once, and only on board (vessel network).</div>
+ <label>Personal link</label><input type="text" id="thelink" readonly value="${esc(link)}" style="font-family:var(--mono)"><div class="msg" style="color:var(--ok)"></div><div class="row" style="justify-content:flex-end;margin-top:6px"><button type="button" id="copy">Copy</button><button type="button" class="p" id="cancel">Close</button></div>`;
+ $("#cancel").onclick=()=>$("#dlg").close();$("#copy").onclick=()=>{const i=$("#thelink");i.select();let ok=false;try{ok=document.execCommand("copy")}catch(e){}$("#form .msg").textContent=ok?"Copied":"Selected: press ⌘C / Ctrl+C"};$("#dlg").showModal();$("#thelink").select()}
+async function userLink(id,reset){const x=state.vop.users.find(y=>y.id==id);if(reset&&!confirm("Reset the password of "+x.name+"? The current password stops working and a new personal link is made."))return;
+ const r=await post(reset?"api/user/reset":"api/user/link",{id});if(r.ok){linkBox(x,r.link,reset);tick()}else alert(r.text)}
+function manualForm(x){dialog("Set password · "+esc(x.name),"Manual passwords is on. Give your own VOP name and password (Admin, level 2, or above), then the new password for "+esc(x.name)+".",
+ f("Your full name","admin_name","")+f("Your password","admin_password","","password",'autocomplete="off"')+f("New password for "+esc(x.name)+" (8 characters or more)","password","","password",'autocomplete="new-password"'),v=>post("api/user/password",{...v,id:x.id}))}
+$("#manual").onchange=async e=>{await post("api/users/manual",{on:e.target.checked});tick()};
 function userForm(u){const v=u||{};dialog(u?"Edit user":"New VOP user","A person who uses the VOP on this vessel.",f("Full name","name",v.name)+f("Position","position",v.position,"text",'placeholder="Chief Engineer"')+
  `<label>Level</label><select name="level">${u?"":'<option value="">choose…</option>'}${state.vop.levels.map(l=>`<option value="${l.number}" ${v.level===l.number?"selected":""}>${l.number} · ${esc(l.name)}</option>`).join("")}</select><div class="hint">The lower the number, the greater the access.</div>`,x=>post("api/user",{...x,id:u?u.id:""}))}
 function levelForm(l){const v=l||{};dialog(l?"Edit level":"New level","The lower the number, the greater the access. 0, 1 and 2 are taken by the fixed levels.",`<div class="two">${f("Number (3 to 99)","number",v.number,"number",'min="3" max="99"')}<div style="flex:3">${f("Name","name",v.name,"text",'placeholder="Captain"')}</div></div>`,x=>post("api/level",{...x,old_number:l?l.number:""}))}

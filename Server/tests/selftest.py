@@ -111,6 +111,7 @@ cfg.read_dict({
     "collector": {"stale_seconds": "2", "publish_interval": "0.2", "raw_log_dir": os.path.join(tmp, "nmea"),
                   "forward_tcp_port": str(fwd_port), "forward_bind": "127.0.0.1", "streams_file": os.path.join(tmp, "streams", "streams.json")},
     "web": {"bind": "127.0.0.1", "port": "0"},
+    "users": {"bind": "127.0.0.1", "port": "0", "any_address": "yes"},
     "nmea:gps1": {"type": "udp", "bind": "127.0.0.1", "port": str(gps_port), "roles": "position,motion,time", "priority": "1"},
     "nmea:gps2": {"type": "udp", "bind": "127.0.0.1", "port": str(gps2_port), "roles": "position,motion,time", "priority": "2"},
     "nmea:gyro1": {"type": "tcp", "host": "127.0.0.1", "port": str(gyro_server.getsockname()[1]), "roles": "heading"},
@@ -481,6 +482,76 @@ http("/api/level/delete", {"number": 8}, token=token)
 http("/api/user/delete", {"id": [u["id"] for u in vop()["users"] if u["name"] == "Maria Papas"][0]}, token=token)
 check("users and levels can be changed and removed; the broker follows", [(u["name"], u["level"]) for u in vop()["users"]] == [("Konstantinos Kerlos", 0)]
       and wait(lambda: [u["level"] for u in js("testship/vop/users")] == [0] and [l["number"] for l in js("testship/vop/levels")] == [0, 1, 2, 4], 5))
+# --- passwords: personal link, change, reset, manual
+PW = "http://127.0.0.1:%d" % collector.userweb.port
+
+
+def pw(path, body=None):
+    request = urllib.request.Request(PW + path, data=json.dumps(body).encode() if body is not None else None)
+    try:
+        with urllib.request.urlopen(request, timeout=15) as answer:
+            data = answer.read()
+            return answer.status, (json.loads(data) if "json" in answer.headers.get("Content-Type", "") else data.decode())
+    except urllib.error.HTTPError as error:
+        return error.code, error.read().decode()
+
+
+def user(name):
+    return [u for u in vop()["users"] if u["name"] == name][0]
+
+
+from solrex.userweb import on_board  # noqa: E402
+check("the password page counts as on board: the vessel's network yes, the internet and the server itself (tunnels) no",
+      on_board("10.100.104.31") and on_board("192.168.1.20") and on_board("::ffff:10.0.0.4") and not on_board("127.0.0.1") and not on_board("8.8.8.8") and not on_board("::1"))
+collector.userweb.any_address = False
+check("...and a request from anywhere else is refused", pw("/")[0] == 403 and pw("/api/signin", {"name": "x", "password": "y"})[0] == 403)
+collector.userweb.any_address = True
+http("/api/user", {"name": "Second Admin", "position": "Captain", "level": 2}, token=token)
+http("/api/level", {"number": 9, "name": "Crew"}, token=token)
+http("/api/user", {"name": "Deck Hand", "position": "Deckhand", "level": 9}, token=token)
+code, answer = http("/api/user/link", {"id": uid}, token=token)
+link = answer.get("link", "")
+check("a personal link is made for a user without password", answer.get("ok") and "/p/" in link and link.startswith("http://") and user("Konstantinos Kerlos")["link_waiting"]
+      and http("/api/user/link", {"id": uid}, token=token)[1].get("link") == link, str(answer))
+tok = link.rsplit("/p/", 1)[1]
+check("the link's page greets its owner; a wrong link says it is not valid", "Set your VOP password" in pw("/p/" + tok)[1] and pw("/api/link?t=" + tok)[1].get("name") == "Konstantinos Kerlos"
+      and pw("/api/link?t=aaaa-bbbb-cccc-dddd")[1].get("ok") is False)
+check("a short password or two different ones are refused", "8 characters" in pw("/api/set", {"token": tok, "password": "short", "again": "short"})[1].get("text", "")
+      and "not the same" in pw("/api/set", {"token": tok, "password": "long-enough-1", "again": "long-enough-2"})[1].get("text", ""))
+check("the user sets the password through the link", pw("/api/set", {"token": tok, "password": "first-password", "again": "first-password"})[1].get("ok") and user("Konstantinos Kerlos")["has_password"])
+check("the link works once", pw("/api/set", {"token": tok, "password": "other-password", "again": "other-password"})[1].get("ok") is False and pw("/api/link?t=" + tok)[1].get("ok") is False)
+check("a VOP station can check name and password and gets the level", pw("/api/signin", {"name": "konstantinos kerlos", "password": "first-password"})[1].get("level") == 0
+      and pw("/api/signin", {"name": "Konstantinos Kerlos", "password": "wrong"})[1].get("ok") is False and pw("/api/signin", {"name": "Deck Hand", "password": ""})[1].get("ok") is False)
+check("the user changes the password with the current one", pw("/api/change", {"name": "Konstantinos Kerlos", "current": "nope", "password": "second-password", "again": "second-password"})[1].get("ok") is False
+      and pw("/api/change", {"name": "Konstantinos Kerlos", "current": "first-password", "password": "second-password", "again": "second-password"})[1].get("ok")
+      and pw("/api/signin", {"name": "Konstantinos Kerlos", "password": "second-password"})[1].get("ok") and pw("/api/signin", {"name": "Konstantinos Kerlos", "password": "first-password"})[1].get("ok") is False)
+check("a link is not handed out over an existing password without a reset", "Reset password" in http("/api/user/link", {"id": uid}, token=token)[1].get("text", ""))
+deck = user("Deck Hand")["id"]
+check("manual passwords are refused while the switch is off", "switched off" in http("/api/user/password", {"id": deck, "password": "typed-by-admin", "admin_name": "Konstantinos Kerlos", "admin_password": "second-password"}, token=token)[1].get("text", ""))
+http("/api/users/manual", {"on": True}, token=token)
+second = user("Second Admin")["id"]
+tok2 = http("/api/user/link", {"id": second}, token=token)[1]["link"].rsplit("/p/", 1)[1]
+pw("/api/set", {"token": tok2, "password": "admin-password", "again": "admin-password"})
+check("switch on: an Admin sets the password of a lower level with the Admin's own name and password", vop()["manual"] is True
+      and http("/api/user/password", {"id": deck, "password": "typed-by-admin", "admin_name": "Second Admin", "admin_password": "admin-password"}, token=token)[1].get("ok")
+      and pw("/api/signin", {"name": "Deck Hand", "password": "typed-by-admin"})[1].get("level") == 9 and user("Deck Hand")["password_by"] == "Second Admin")
+check("...not with a wrong password of the Admin, not for a higher level, and not by someone below Admin",
+      "not right" in http("/api/user/password", {"id": deck, "password": "typed-by-admin", "admin_name": "Second Admin", "admin_password": "bad"}, token=token)[1].get("text", "")
+      and "higher level" in http("/api/user/password", {"id": uid, "password": "typed-by-admin", "admin_name": "Second Admin", "admin_password": "admin-password"}, token=token)[1].get("text", "")
+      and "and above" in http("/api/user/password", {"id": second, "password": "typed-by-crew", "admin_name": "Deck Hand", "admin_password": "typed-by-admin"}, token=token)[1].get("text", ""))
+code, answer = http("/api/user/reset", {"id": deck}, token=token)
+check("Reset password takes the password away and hands out a new link", answer.get("ok") and "/p/" in answer.get("link", "") and not user("Deck Hand")["has_password"] and user("Deck Hand")["link_waiting"]
+      and pw("/api/signin", {"name": "Deck Hand", "password": "typed-by-admin"})[1].get("ok") is False)
+for _ in range(5):
+    pw("/api/signin", {"name": "Second Admin", "password": "guess"})
+check("five wrong passwords lock the user for a minute", "wait a minute" in pw("/api/signin", {"name": "Second Admin", "password": "admin-password"})[1].get("text", ""))
+kept = open(os.path.join(tmp, "streams", "users.json")).read()
+check("passwords are kept hashed, and neither they nor the links go to the browser or the broker", "second-password" not in kept and "admin-password" not in kept and '"hash"' in kept
+      and "hash" not in json.dumps(http("/api/state")[1]) and "token" not in json.dumps(http("/api/state")[1]["vop"])
+      and wait(lambda: any(u.get("has_password") for u in js("testship/vop/users")), 5) and b"hash" not in seen["testship/vop/users"] and b"token" not in seen["testship/vop/users"])
+for name in ("Second Admin", "Deck Hand"):
+    http("/api/user/delete", {"id": user(name)["id"]}, token=token)
+http("/api/level/delete", {"number": 9}, token=token)
 users_file = os.path.join(tmp, "streams", "users.json")
 check("they are kept on disk (file only readable by the collector)", json.load(open(users_file))["users"][0]["name"] == "Konstantinos Kerlos" and oct(os.stat(users_file).st_mode & 0o777) == "0o600")
 check("a device login may not publish into the users' topics", "belong to the server" in http("/api/login", {"name": "rogue", "password": "12345678", "publish": "testship/vop/#"}, token=token)[1].get("text", ""))

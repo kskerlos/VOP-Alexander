@@ -28,6 +28,7 @@ from . import __version__, config, nmea
 from .broker_admin import BrokerAdmin
 from .clients import Clients
 from .users import Users
+from .userweb import UserWeb
 from .streams import Manager
 from .web import Web
 
@@ -302,6 +303,13 @@ class Collector:
         self.users = Users(self, str(get("users_file", os.path.join(os.path.dirname(streams_file), "users.json") if streams_file else "")).strip())
         self.clients = Clients(self, str(get("clients_file", os.path.join(os.path.dirname(streams_file), "broker-clients.json") if streams_file else "")).strip())
         self.web = None
+        self.userweb = None
+        section = cfg["users"] if cfg.has_section("users") else None
+        if section is None or section.getboolean("enabled", fallback=True):
+            try:
+                self.userweb = UserWeb(self, section)
+            except OSError as error:
+                log.error("the password page for the VOP users cannot start: %s", error)
         web = cfg["web"] if cfg.has_section("web") else None
         if web is None or web.getboolean("enabled", fallback=True):
             try:
@@ -424,6 +432,8 @@ class Collector:
             log.info("  %-10s %-34s priority %d  roles %s", s.label, s.describe(), s.priority, ",".join(s.roles))
         if self.web:
             self.web.start()
+        if self.userweb:
+            self.userweb.start()
         last_status = 0
         while not self.stop.wait(self.interval):
             self.publish_state()

@@ -1,6 +1,6 @@
 # ALEXANDER – vessel server (SOLREX)
 
-Version 0.6.0 · 10 December 2026
+Version 0.7.0 · 10 December 2026
 
 The Linux server on board is the place where all data and data streams of the vessel come
 together. This folder is everything that runs on it. Python 3 only, nothing to install from
@@ -192,4 +192,21 @@ Kept in `/var/lib/solrex/users.json` and published, retained, for the VOP statio
     <vessel>/vop/levels    [{"number":0,"name":"SolrexCorp","fixed":true}, ...]
     <vessel>/vop/users     [{"id":"u1","name":"...","position":"...","level":3}, ...]
 
-There is no password or PIN per user yet: the lists say who exists and at which level.
+### Passwords (0.7.0)
+
+Each user sets the password alone, on a page of its own on port 8790 (`solrex/userweb.py`). The page
+works on board only: it answers private addresses of the vessel's network and refuses everything
+else, including 127.0.0.1 (that is how remote access arrives).
+
+    http://<server>:8790/p/<link>    personal link: first password, or after Reset password. Works once.
+    http://<server>:8790/            change the password with the current one
+    POST /api/signin {name, password}    for the VOP stations: answers id, name, position, level
+
+On the Users tab: **Password link** / **Show link** for a user without password, **Reset password**
+(takes the password away, makes a new link). The switch **Manual passwords**: when on, an Admin
+(level 2) or above may type a password for a user of the same or a lower level, after giving the
+Admin's own VOP name and password.
+
+Passwords are kept salted and hashed (PBKDF2-SHA256, 200 000 rounds) in `users.json`; they and the
+links are never published. Five wrong passwords lock a user for a minute. The page is plain http on
+the vessel's network. Section `[users]` in vessel.ini: `port`, `bind`, `enabled`.
